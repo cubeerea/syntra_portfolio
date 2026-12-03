@@ -1,0 +1,277 @@
+<script setup>
+import { computed } from 'vue'
+import Icon from './Icon.vue'
+import Tip from './Tip.vue'
+import FindingCard from './FindingCard.vue'
+import { findingKey, sevOf } from '../lib/ui.js'
+import { formatUsd, fmtConf, REVIEW } from '../lib/metrics.js'
+
+const props = defineProps({
+  encounter: { type: Object, default: null },
+  findings: { type: Array, default: () => [] },
+  routing: { type: Object, default: null },
+  review: { type: String, default: 'pending' },
+  activeKey: { type: String, default: null },
+  pinnedKey: { type: String, default: null },
+  live: { type: Object, default: null }, // stored live result for this encounter
+  liveState: { type: Object, default: null }, // { status: 'loading'|'error', message }
+  threshold: { type: Number, required: true },
+  canUndo: { type: Boolean, default: false },
+  flash: { type: String, default: '' },
+})
+const emit = defineEmits(['hover', 'pin', 'approve', 'dismiss', 'rerun', 'revert', 'undo', 'clear-error'])
+
+const keyed = computed(() => props.findings.map((f, i) => ({ f, key: findingKey(f, i) })))
+const activeFinding = computed(() => keyed.value.find((x) => x.key === props.activeKey)?.f ?? null)
+const affectedBy = computed(() => {
+  const m = {}
+  for (const f of props.findings) (m[f.code_affected] ??= []).push(f)
+  return m
+})
+const lines = computed(() => props.encounter?.cpt_codes ?? [])
+const totalBilled = computed(() =>
+  lines.value.reduce((s, l) => s + (Number(l.billed_usd) || 0) * (Number(l.units) || 1), 0),
+)
+const isClean = computed(() => props.findings.length === 0)
+const loading = computed(() => props.liveState?.status === 'loading')
+const source = computed(() => (props.live ? 'LIVE' : 'BASELINE'))
+const via = computed(() => props.live?.via ?? 'API')
+
+function lineClass(code) {
+  if (activeFinding.value?.code_affected === code) return 'is-hit'
+  return ''
+}
+function lineStyle(code) {
+  const f = activeFinding.value?.code_affected === code ? activeFinding.value : null
+  return f ? { '--sev': sevOf(f.severity).var } : {}
+}
+</script>
+
+<template>
+  <section class="flex min-w-[440px] flex-1 basis-0 flex-col bg-canvas" aria-label="Drafted claim and audit findings">
+    <div class="flex h-11 shrink-0 items-center gap-3 border-b border-line px-5">
+      <h2 class="label">Drafted claim &amp; findings</h2>
+      <span
+        v-if="encounter"
+        class="ml-auto flex items-center gap-1 text-2xs"
+        :class="{
+          'text-muted': review === REVIEW.PENDING,
+          'text-under': review === REVIEW.APPROVED,
+          'text-fg-2': review === REVIEW.DISMISSED,
+        }"
+      >
+        <Icon v-if="review === REVIEW.APPROVED" name="check" :size="12" />
+        <Icon v-else-if="review === REVIEW.DISMISSED" name="x" :size="12" />
+        {{ review === REVIEW.PENDING ? 'Pending review' : review === REVIEW.APPROVED ? (isClean ? 'Confirmed clean' : 'Approved') : 'Dismissed as false positive' }}
+      </span>
+    </div>
+
+    <div v-if="!encounter" class="p-6 text-sm text-muted">No encounter selected.</div>
+
+    <template v-else>
+      <!-- routing verdict -->
+      <div class="flex shrink-0 items-center gap-3 border-b border-line px-5 py-2.5" role="status" aria-live="polite">
+        <span
+          class="shrink-0 rounded-[2px] px-1.5 font-mono text-[10.5px] leading-[18px] font-semibold tracking-[0.04em] whitespace-nowrap"
+          :class="routing.route === 'AUTO' ? 'border border-fg/40 text-fg' : 'bg-fg-2 text-canvas'"
+        >{{ routing.route === 'AUTO' ? 'AUTO-SUBMIT READY' : 'HITL REVIEW REQUIRED' }}</span>
+        <span class="min-w-0 font-mono text-[11.5px] leading-4 text-fg-2">{{ routing.reason }}</span>
+        <span class="ml-auto shrink-0 font-mono text-2xs text-muted">gate {{ fmtConf(threshold) }}</span>
+      </div>
+
+      <div class="min-h-0 flex-1 overflow-y-auto">
+        <!-- claim lines -->
+        <div class="px-5 pt-4">
+          <div class="mb-2 flex items-baseline justify-between">
+            <h3 class="label">Billed claim lines</h3>
+            <span class="font-mono text-2xs text-muted">{{ lines.length }} line{{ lines.length === 1 ? '' : 's' }}</span>
+          </div>
+          <table class="w-full border-collapse font-mono text-[12px] tabular-nums">
+            <thead>
+              <tr class="border-b border-line text-left text-[10px] tracking-[0.06em] text-muted uppercase">
+                <th scope="col" class="py-1.5 pr-3 font-medium">CPT</th>
+                <th scope="col" class="py-1.5 pr-3 font-sans font-medium">Description</th>
+                <th scope="col" class="py-1.5 pr-3 font-medium">Mod</th>
+                <th scope="col" class="py-1.5 pr-3 text-right font-medium">Units</th>
+                <th scope="col" class="py-1.5 text-right font-medium">Billed</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr
+                v-for="(l, i) in lines"
+                :key="i"
+                class="claim-row border-b border-line/70 transition-colors duration-150"
+                :class="lineClass(l.code)"
+                :style="lineStyle(l.code)"
+              >
+                <td class="py-2 pr-3 pl-0">
+                  <span class="flex items-center gap-1.5">
+                    <span
+                      class="size-[6px] shrink-0 rounded-full"
+                      :style="{ background: affectedBy[l.code] ? sevOf(affectedBy[l.code][0].severity).var : 'transparent' }"
+                      aria-hidden="true"
+                    />
+                    <span class="text-fg">{{ l.code }}</span>
+                  </span>
+                </td>
+                <td class="max-w-0 py-2 pr-3 font-sans text-[12px] text-fg-2">
+                  <span class="block truncate" :title="l.description">{{ l.description }}</span>
+                </td>
+                <td class="py-2 pr-3" :class="l.modifiers?.length ? 'text-fg' : 'text-faint'">{{ l.modifiers?.length ? l.modifiers.join(', ') : '--' }}</td>
+                <td class="py-2 pr-3 text-right text-fg-2">{{ l.units ?? 1 }}</td>
+                <td class="py-2 text-right text-fg">{{ formatUsd(l.billed_usd) }}</td>
+              </tr>
+            </tbody>
+            <tfoot>
+              <tr class="text-2xs text-muted">
+                <td colspan="4" class="pt-1.5 font-sans">Total billed (units × rate)</td>
+                <td class="pt-1.5 text-right text-fg-2">{{ formatUsd(totalBilled) }}</td>
+              </tr>
+            </tfoot>
+          </table>
+
+          <div class="mt-3 flex flex-wrap items-center gap-1.5">
+            <span class="mr-1 text-[10px] font-medium tracking-[0.06em] text-muted uppercase">ICD-10</span>
+            <span
+              v-for="c in encounter.icd10_codes"
+              :key="c"
+              class="rounded-[2px] border px-1.5 font-mono text-[11.5px] leading-[18px] transition-colors duration-150"
+              :class="activeFinding?.code_affected === c ? 'text-fg' : affectedBy[c] ? 'border-line-strong text-fg' : 'border-line text-fg-2'"
+              :style="activeFinding?.code_affected === c ? { borderColor: sevOf(activeFinding.severity).var, background: `color-mix(in oklab, ${sevOf(activeFinding.severity).var} 14%, transparent)` } : {}"
+            >{{ c }}</span>
+          </div>
+        </div>
+
+        <!-- live audit status -->
+        <div v-if="liveState?.status === 'error'" class="mx-5 mt-4 flex items-start gap-2.5 rounded-[3px] border border-compliance/40 bg-compliance/[0.06] px-3 py-2.5 text-xs leading-relaxed" role="alert">
+          <Icon name="alert" :size="14" class="mt-px text-compliance" />
+          <div class="min-w-0 flex-1">
+            <p class="font-medium text-compliance">{{ liveState.title }}</p>
+            <p class="mt-0.5 break-words text-fg-2">{{ liveState.message }}</p>
+          </div>
+          <button type="button" class="rounded-[2px] p-0.5 text-muted hover:text-fg" aria-label="Dismiss error" @click="emit('clear-error')">
+            <Icon name="x" :size="12" />
+          </button>
+        </div>
+        <div v-if="live && live.llm_status !== 'ok'" class="mx-5 mt-4 flex items-start gap-2.5 rounded-[3px] border border-line-strong bg-surface px-3 py-2.5 text-xs leading-relaxed" role="status">
+          <Icon name="info" :size="14" class="mt-px text-fg-2" />
+          <p class="text-fg-2">
+            <template v-if="live.llm_status === 'skipped_no_key'"><span class="font-medium text-fg">rules-only: backend has no API key.</span> Stage 2 (LLM) was skipped; only deterministic rule findings are shown.</template>
+            <template v-else><span class="font-medium text-fg">LLM stage failed.</span> {{ live.llm_error || 'Unknown error' }}. Showing rule-engine findings only.</template>
+          </p>
+        </div>
+
+        <!-- findings -->
+        <div class="px-5 pt-5 pb-6">
+          <div class="mb-2 flex items-center gap-2">
+            <h3 class="label">Audit findings ({{ findings.length }})</h3>
+            <span class="font-mono text-[10px] text-muted">{{ source }}</span>
+            <button
+              v-if="live"
+              type="button"
+              class="ml-auto flex items-center gap-1 rounded-[2px] px-1 text-2xs text-muted hover:text-fg"
+              @click="emit('revert')"
+            >
+              <Icon name="revert" :size="11" /> Revert to baseline
+            </button>
+          </div>
+          <div v-if="isClean" class="rounded-[4px] border border-dashed border-line px-4 py-5 text-[13px] leading-relaxed text-muted">
+            No findings. Every rule passed{{ live && live.llm_status !== 'ok' ? '' : ' and the semantic auditor raised nothing' }}.
+            Press <span class="kbd">A</span> to confirm this chart clean.
+          </div>
+          <ul v-else class="flex flex-col gap-2">
+            <li v-for="x in keyed" :key="x.key">
+              <FindingCard
+                :finding="x.f"
+                :fkey="x.key"
+                :active="x.key === activeKey"
+                :pinned="x.key === pinnedKey"
+                :source="source"
+                :approved="review === REVIEW.APPROVED"
+                :dismissed="review === REVIEW.DISMISSED"
+                @hover="emit('hover', $event)"
+                @pin="emit('pin', $event)"
+              />
+            </li>
+          </ul>
+        </div>
+      </div>
+
+      <!-- action bar -->
+      <div class="shrink-0 border-t border-line bg-surface px-4 pt-3 pb-2.5">
+        <div class="flex items-center gap-2">
+          <button
+            type="button"
+            class="flex h-8 items-center gap-2 rounded-[3px] whitespace-nowrap bg-fg px-2.5 text-[13px] font-medium text-canvas transition-colors duration-150 hover:bg-white"
+            @click="emit('approve')"
+          >
+            {{ isClean ? 'Confirm clean' : 'Approve' }}
+            <span class="kbd !border-canvas/25 !bg-canvas/10 !text-canvas/80" aria-hidden="true">A</span>
+          </button>
+          <button
+            type="button"
+            :disabled="isClean"
+            :title="isClean ? 'Nothing to dismiss on a clean chart' : 'Dismiss flags as false positive'"
+            class="flex h-8 items-center gap-2 rounded-[3px] whitespace-nowrap border border-line-strong px-2.5 text-[13px] text-fg transition-colors duration-150 enabled:hover:bg-raised disabled:cursor-not-allowed disabled:opacity-40"
+            @click="emit('dismiss')"
+          >
+            Dismiss
+            <span class="kbd" aria-hidden="true">R</span>
+          </button>
+          <button
+            type="button"
+            :disabled="loading"
+            class="flex h-8 items-center gap-2 rounded-[3px] whitespace-nowrap border border-line-strong px-2.5 text-[13px] text-fg transition-colors duration-150 enabled:hover:bg-raised disabled:cursor-wait"
+            @click="emit('rerun')"
+          >
+            <span v-if="loading" class="size-3 rounded-full border-[1.5px] border-fg-2 border-t-transparent animate-[spin_0.7s_linear_infinite]" aria-hidden="true" />
+            <Icon v-else name="bolt" :size="12" />
+            {{ loading ? 'Auditing…' : 'Re-run live audit' }}
+            <span class="kbd" aria-hidden="true">↵</span>
+          </button>
+          <button
+            type="button"
+            :disabled="!canUndo"
+            title="Undo last review action (U)"
+            class="ml-auto flex h-8 items-center gap-1.5 rounded-[3px] px-1.5 text-xs text-muted transition-colors duration-150 enabled:hover:text-fg disabled:opacity-40"
+            aria-label="Undo last review action"
+            @click="emit('undo')"
+          >
+            <Icon name="undo" :size="12" /><span class="hidden min-[1400px]:inline">Undo</span> <span class="kbd" aria-hidden="true">U</span>
+          </button>
+        </div>
+        <div class="mt-2.5 flex min-h-5 items-center gap-3 text-[11px] text-muted">
+          <span class="flex items-center gap-1"><span class="kbd">J</span><span class="kbd">K</span> / <span class="kbd">↓</span><span class="kbd">↑</span> navigate</span>
+          <span class="flex items-center gap-1"><span class="kbd">1</span><span class="kbd">2</span> view</span>
+          <span class="ml-auto truncate" role="status" aria-live="polite">
+            <span v-if="flash" class="text-fg-2">{{ flash }}</span>
+            <Tip v-else-if="live" placement="top" align="end" width="w-64">
+              <template #default="{ describedby }">
+                <button type="button" :aria-describedby="describedby" class="flex items-center gap-1.5 rounded-[2px] border border-line-strong px-1.5 font-mono text-[11px] leading-[18px] text-fg">
+                  <span class="size-[5px] rounded-full bg-under" aria-hidden="true" />{{ live.client_ms }}ms via {{ via }}
+                </button>
+              </template>
+              <template #content>
+                <span class="block font-mono text-[11px] leading-5">
+                  <span class="flex justify-between"><span class="text-muted">client round-trip</span><span class="text-fg">{{ live.client_ms }}ms</span></span>
+                  <span class="flex justify-between"><span class="text-muted">server total</span><span class="text-fg">{{ live.latency_ms ?? '—' }}ms</span></span>
+                  <span v-for="(v, k) in live.stage_timings_ms ?? {}" :key="k" class="flex justify-between"><span class="text-muted">· {{ k }}</span><span class="text-fg-2">{{ v }}ms</span></span>
+                  <span class="mt-1 flex justify-between border-t border-line pt-1"><span class="text-muted">model</span><span class="text-fg-2">{{ live.model ?? '—' }}</span></span>
+                  <span class="flex justify-between"><span class="text-muted">llm_status</span><span class="text-fg-2">{{ live.llm_status }}</span></span>
+                </span>
+              </template>
+            </Tip>
+            <span v-else class="text-faint">baseline {{ encounter.baseline_audit?.latency_ms ?? 0 }}ms · precomputed</span>
+          </span>
+        </div>
+      </div>
+    </template>
+  </section>
+</template>
+
+<style scoped>
+.claim-row.is-hit {
+  background: color-mix(in oklab, var(--sev) 10%, transparent);
+  box-shadow: inset 1px 0 0 var(--sev);
+}
+</style>

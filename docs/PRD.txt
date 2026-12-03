@@ -1,0 +1,284 @@
+================================================================================
+PRODUCT REQUIREMENTS DOCUMENT (PRD)
+Project: Pre-Bill Chart-vs-Claim Audit & HITL Evaluation Workbench
+Target Company: Syntra (YC S24) — Forward Deployed Engineer (FDE) Proof-of-Work
+Tech Stack: Vue 3 + JavaScript/Tailwind CSS + Python (AWS Lambda) + Claude API
+Version: 1.0
+================================================================================
+
+1. EXECUTIVE SUMMARY & STRATEGIC OBJECTIVE
+--------------------------------------------------------------------------------
+1.1 Purpose
+Build and deploy a self-contained, high-signal Pre-Deployment Chart-vs-Claim Audit & Human-in-the-Loop (HITL) Evaluation Workbench tailored specifically to Syntra's engineering stack (Vue, JavaScript, AWS) and Forward Deployed Engineer (FDE) deployment motion.
+
+1.2 Strategic Positioning
+Because Syntra's production environment is gated behind HIPAA and SOC 2 Type II compliance walls with no public repositories or self-serve sandboxes, a generic UI clone adds little signal. Instead, this prototype functions as an internal FDE onboarding and regression harness:
+  - Simulates Syntra's core pre-bill wedge: reconciling unstructured clinical SOAP notes against structured CPT/ICD-10 claims upstream of the clearinghouse.
+  - Models Syntra's 90-Day Customer Onboarding Lifecycle (Day-0 Retroactive Audit -> Day-30 HITL Biller Copilot -> Day-90 Autonomous Claim Submission via confidence gating).
+  - Demonstrates architectural discipline by separating deterministic rule-engine checks (Modifier 25, NCCI unbundling, laterality) from LLM semantic reasoning (E/M MDM leveling, negation traps, LCD medical necessity) with programmatic verbatim citation verification.
+
+1.3 Success Criteria & Timebox
+  - Total Engineering & Deployment Timebox: 3.0 Hours.
+  - Zero-latency initial load via pre-computed baseline benchmark JSON, paired with live real-time inference via AWS Lambda + Claude Haiku 5.5.
+  - Infrastructure cost: $0.00/month (AWS Lambda Always-Free Tier + AWS Amplify/Vercel static hosting).
+  - LLM inference cost: <$0.05 for dataset generation + hard $7.00 monthly cap in Anthropic Console (~20,000+ live demo audits).
+
+
+2. SYSTEM ARCHITECTURE & INFRASTRUCTURE
+--------------------------------------------------------------------------------
+2.1 High-Level Architecture Diagram
+
+  +-------------------------------------------------------------------------+
+  |                     FRONTEND: Vue 3 SPA (Vite + Tailwind)               |
+  |                Hosted on AWS Amplify Hosting (or Vercel)                |
+  |  +-------------------+  +--------------------+  +--------------------+  |
+  |  | Top Eval Header   |  | Center Pane        |  | Right Pane         |  |
+  |  | - Precision/Recall|  | - Normalized SOAP  |  | - Drafted CPT/ICD  |  |
+  |  | - Autonomy Slider |  | - Legacy EHR Dump  |  | - Audit Flag Cards |  |
+  |  | - Net $ Delta     |  | - Span Highlighter |  | - HITL Hotkeys     |  |
+  |  +-------------------+  +--------------------+  +--------------------+  |
+  +------------------------------------+------------------------------------+
+                                       |
+                      HTTPS POST (JSON Payload, CORS enabled)
+                      Triggered ONLY on "Re-run Live Audit" click
+                                       |
+                                       v
+  +-------------------------------------------------------------------------+
+  |               BACKEND: AWS Lambda Function URL (Python 3.12)            |
+  |        Reserved Concurrency = 2 | In-Memory Rate Limit = 20 req/min     |
+  |                                                                         |
+  |  [Stage 1: Deterministic Gate (<1ms, $0)]                               |
+  |    - Modifier 25 presence on E/M + minor procedure same-day claims      |
+  |    - ICD-10 laterality suffix vs. SOAP anatomical text check            |
+  |    - NCCI Column-1 / Column-2 unbundling pair lookup                    |
+  |                                                                         |
+  |  [Stage 2: Semantic Clinical Auditor (~600ms, Claude Haiku 5.5)]         |
+  |    - Structured JSON Schema output (temperature = 0.0)                  |
+  |    - Evaluates E/M MDM leveling, negation/history traps, LCD coverage   |
+  |                                                                         |
+  |  [Stage 3: Anti-Hallucination Span Verifier (<1ms)]                     |
+  |    - Asserts `verbatim_quote in encounter.soap_note`                    |
+  |    - Downgrades confidence & flags unverified quotes                    |
+  +-------------------------------------------------------------------------+
+
+2.2 Technology Stack Specification
+  - Frontend Framework: Vue 3 (Composition API, `<script setup>`), Vite, JavaScript (ES2023+), Tailwind CSS.
+  - Typography & Styling: High-contrast dark monochrome DevTool theme (`#0A0A0A` canvas, `#141414` elevated surfaces, `#262626` 1px hairline borders, `Inter` for UI labels, `JetBrains Mono` for medical codes, JSON payloads, and telemetry metrics).
+  - Backend Runtime: Python 3.12 running on AWS Lambda exposed via an AWS Lambda Function URL (eliminates API Gateway cost and latency).
+  - LLM Models:
+      * Offline Dataset Generation: `claude-sonnet-5-5` (high clinical nuance for generating realistic multi-specialty SOAP notes and messy legacy EHR exports).
+      * Live Production Audit Endpoint: `claude-haiku-5-5` (sub-second latency, ~$0.00032/encounter).
+
+
+3. DATA PIPELINE: MULTI-SPECIALTY SEED-AND-MUTATE BENCHMARK (25 ENCOUNTERS)
+--------------------------------------------------------------------------------
+3.1 Overview
+Hand-writing 25 clinical charts is slow and error-prone. Instead, an offline script (`scripts/generate_benchmark.py`) generates 7 clinically compliant "Golden Control" encounters across 7 outpatient specialties and programmatically mutates cloned copies to produce 18 adversarial edge cases (25 encounters total).
+
+3.2 Multi-Specialty Distribution Matrix
+  1. Primary Care (6 Encounters):
+     - 2x Clean Controls (True Negatives)
+     - 3x E/M Undercoding (`99213` billed despite 2 chronic exacerbations + Rx management qualifying for `99214`)
+     - 1x Preventive + Sick Visit missing `Modifier 25`
+  2. Orthopedics (5 Encounters):
+     - 1x Clean Control
+     - 2x Laterality Mismatch (`Left` knee/wrist in SOAP/X-ray vs. `Right` ICD-10 `M17.11`/`S52.501A`)
+     - 1x Joint Injection (`20610`) + E/M missing `Modifier 25`
+     - 1x Lumbar MRI (`72148`) lacking documented failed conservative therapy (LCD gap)
+  3. Dermatology (4 Encounters):
+     - 1x Clean Control
+     - 2x Lesion Destruction (`17000`) + E/M missing `Modifier 25`
+     - 1x NCCI Unbundling (simple repair `12001` billed separately alongside intermediate closure `12031` on same site)
+  4. Cardiology (3 Encounters):
+     - 1x Clean Control
+     - 1x Negation/History Trap ("Denies acute chest pain; prior rule-out MI in 2022" coded as acute `I20.9`)
+     - 1x Transthoracic Echocardiogram (`93306`) missing qualifying clinical indication
+  5. Gastroenterology (3 Encounters):
+     - 1x Clean Control
+     - 1x Screening colonoscopy converted to diagnostic snare polypectomy (`45385`) missing `Modifier PT`/`33`
+     - 1x EGD + biopsy NCCI bundling violation
+  6. Urgent Care (2 Encounters):
+     - 1x Clean Control
+     - 1x Laceration repair NCCI bundling + E/M new-patient undercoding (`99202` vs. `99204`)
+  7. Behavioral Health (2 Encounters):
+     - 0x Clean Controls
+     - 2x Psychotherapy add-on (`90833`/`90836`) billed alongside E/M without required face-to-face psychotherapy time documented in the clinical note
+
+3.3 Canonical JSON Data Schema (`benchmark_25.json`)
+Each encounter object in `benchmark_25.json` conforms to the following schema:
+
+  {
+    "encounter_id": "ENC-008-EM_UNDER",
+    "specialty": "Primary Care",
+    "patient_meta": {
+      "age": 62,
+      "sex": "F",
+      "payer": "Medicare Part B (Noridian)"
+    },
+    "raw_legacy_ehr_dump": "HDR|ECW_EXPORT_V9|ENC008||SUBJ: PT PRESENTS FOR DM2 + HTN F/U...",
+    "soap_note": "Subjective: 62yo female presents for follow-up of Type 2 diabetes...",
+    "icd10_codes": ["E11.65", "I10"],
+    "cpt_codes": [
+      {
+        "code": "99213",
+        "description": "Office/outpatient visit, established patient, low MDM",
+        "modifiers": [],
+        "billed_usd": 98.00
+      }
+    ],
+    "ground_truth": {
+      "has_error": true,
+      "category": "EM_UNDERCODING",
+      "expected_code_fix": "Upgrade 99213 -> 99214",
+      "expected_delta_usd": 112.00
+    },
+    "baseline_audit": {
+      "latency_ms": 540,
+      "findings": [
+        {
+          "engine": "LLM_SEMANTIC",
+          "severity": "UNDERCODED",
+          "code_affected": "99213",
+          "recommended_action": "Upgrade CPT 99213 to 99214 (+$112.00)",
+          "rationale": "Note documents 2 chronic illnesses with exacerbation (uncontrolled DM2 A1c 8.9%, stage 2 HTN) and prescription drug management (titrated lisinopril, added Jardiance), meeting Moderate MDM criteria.",
+          "verbatim_quote": "Assessment/Plan: 1. Type 2 DM uncontrolled, A1c 8.9% - initiate Jardiance 10mg PO daily. 2. Essential HTN - increase lisinopril to 20mg.",
+          "quote_verified": true,
+          "dollar_impact": 112.00,
+          "confidence": 0.96
+        }
+      ]
+    }
+  }
+
+
+4. AUDIT ENGINE SPECIFICATION (TWO-STAGE HYBRID PIPELINE)
+--------------------------------------------------------------------------------
+4.1 Stage 1: Deterministic Rule Gate (Python, <1ms execution)
+Executes prior to any LLM invocation to catch binary coding violations without spending tokens or risking probabilistic variance:
+  - Rule R1 (Modifier 25 Enforcement): Checks if the claim contains both an Evaluation & Management CPT (`99202`-`99215`) and a minor surgical/procedural CPT (`17000`, `20610`, `11102`, `12042`) on the same date of service without modifier `"25"` attached to the E/M line.
+  - Rule R2 (ICD-10 Laterality Reconciliation): Scans lowercased SOAP text for unilateral anatomical indicators (`"left"` vs. `"right"`). Cross-references ICD-10 diagnosis codes ending in `"1"` (Right) or `"2"` (Left) across orthopedic/injury prefixes (`M17`, `S52`, `S61`, `M25`). Flags mismatches immediately.
+  - Rule R3 (NCCI Column-1/Column-2 Pair Check): Checks billed CPT sets against an embedded dictionary of mutually exclusive/bundled pairs (e.g., `12031` intermediate closure + `12001` simple closure on same anatomical site).
+  - Rule R4 (Psychotherapy Add-On Time Gate): If CPT `90833` or `90836` is present, verifies via regex that explicit psychotherapy duration (`\b(1[6-9]|[2-5][0-9])\s*(min|minutes)\b`) is documented in the SOAP note.
+
+4.2 Stage 2: Semantic Clinical Auditor (`claude-haiku-5-5`, temperature = 0.0)
+Evaluates complex clinical nuances requiring medical language comprehension:
+  - E/M Medical Decision Making (MDM) leveling per 2023+ AMA guidelines (Number/Complexity of Problems Addressed, Data Reviewed, Risk of Complications/Morbidity).
+  - Negation and historical context disambiguation (distinguishing active acute conditions from denied symptoms or resolved historical events).
+  - Payer Local Coverage Determination (LCD) medical necessity checks (e.g., confirming documented conservative therapy failure prior to advanced imaging).
+  - Output Enforcement: Uses Anthropic Structured Outputs (`output_config.format.type = "json_schema"`) guaranteeing valid JSON matching the `AuditFinding` Pydantic schema.
+
+4.3 Stage 3: Programmatic Anti-Hallucination Span Verification
+Every finding returned by Stage 2 undergoes deterministic substring validation:
+  - `quote_verified = (finding.verbatim_quote in encounter.soap_note)`
+  - If `quote_verified` evaluates to `False` (due to minor paraphrasing or whitespace drift), the backend attempts a normalized whitespace match; if still unverified, `quote_verified` remains `False` and `confidence` is capped at `0.65`, automatically routing the encounter to the Human-in-the-Loop queue regardless of autonomy slider settings.
+
+
+5. FRONTEND UX & INTERACTION SPECIFICATION (`App.vue`)
+--------------------------------------------------------------------------------
+5.1 Single-Page DevTool Layout (100vh Viewport, No Page Scrolling)
+
+  +---------------------------------------------------------------------------+
+  | [SYNTRA // PRE-BILL AUDIT HARNESS]                                        |
+  | Precision: 94.7% | Recall: 100% | FP Rate: 0.0% | Verified Quotes: 100%   |
+  | Autonomy Threshold (Day-30 -> Day-90): [====|---- 0.90] (14 Auto / 11 HITL) |
+  +--------------------+--------------------------+---------------------------+
+  | QUEUE (25 CHARTS)  | CLINICAL DOCUMENTATION   | DRAFTED CLAIM & FINDINGS  |
+  |                    | [Normalized] [Raw EHR]   |                           |
+  | > ENC-001 CLEAN    |                          | BILLED CLAIM LINES:       |
+  | > ENC-002 CLEAN    | Subjective:              | CPT 99213  Mod: --   $98  |
+  | * ENC-008 EM_UNDER | 62yo female presents for | ICD-10: E11.65, I10       |
+  | * ENC-009 MOD_25   | follow-up of Type 2 DM.. |                           |
+  | * ENC-010 LATERAL  |                          | AUDIT FINDINGS (1):       |
+  |   ...              | Assessment/Plan:         | +-----------------------+ |
+  |                    | [HIGHLIGHTED EVIDENCE    | | [LLM_SEMANTIC]  0.96  | |
+  |                    |  SPAN IN AMBER/EMERALD]  | | UNDERCODED (+$112.00) | |
+  |                    |                          | | Verified Span [check] | |
+  |                    |                          | | Rationale: ...        | |
+  |                    |                          | +-----------------------+ |
+  |                    |                          |                           |
+  |                    |                          | [A] Approve  [R] Dismiss  |
+  |                    |                          | [Enter] Re-run Live Audit |
+  +--------------------+--------------------------+---------------------------+
+
+5.2 Detailed Component Requirements
+  1. Top Benchmark & Autonomy Telemetry Bar (64px height):
+     - Computes live evaluation metrics across the 25 encounters comparing model findings against `ground_truth`:
+       * Precision = TP / (TP + FP)
+       * Recall = TP / (TP + FN)
+       * False-Positive Rate (Alert Fatigue Metric) = FP / (FP + TN) across the 7 Clean Controls.
+       * Citation Grounding % = Percentage of findings with `quote_verified === true`.
+       * Net Financial Impact ($) = Sum of approved revenue recoveries + prevented denial clawbacks.
+     - Interactive Autonomy Confidence Slider (`0.70` to `0.99`, default `0.90`):
+       * Visually illustrates Syntra's Day-30 Copilot vs. Day-90 Autopilot rollout.
+       * Encounters whose lowest finding confidence exceeds the threshold (and have `quote_verified === true`) are dynamically tagged `AUTO-SUBMIT READY`; encounters below the threshold are routed to `HITL REVIEW REQUIRED`.
+
+  2. Left Rail — Encounter Triage Queue (260px width):
+     - Filter pills: `All (25)` | `Flagged (18)` | `Clean Controls (7)` | `HITL Pending`.
+     - Displays `encounter_id`, `specialty` badge, routing badge (`AUTO` vs. `HITL`), and review state indicator (`Pending`, `Approved`, `Dismissed`).
+
+  3. Center Pane — Clinical Evidence Viewer (50% flex width):
+     - View Mode Toggle:
+       * `Normalized SOAP Note` (default): Renders clean clinical sections with dynamic `<mark>` span injection matching the hovered/selected audit finding's `verbatim_quote`. Smooth-scrolls the highlighted span into center viewport on selection.
+       * `Raw Legacy EHR Dump`: Displays the unparsed pipe-delimited / ALL-CAPS legacy export (`raw_legacy_ehr_dump`), visually demonstrating the FDE data-ingestion normalization step.
+
+  4. Right Pane — Claim Diff, Audit Cards & Keyboard Workflow (50% flex width):
+     - Billed Claim Table: Lists `CPT`, `Modifiers`, `ICD-10`, and `Billed Amount ($)` in monospace font.
+     - Audit Finding Cards:
+       * Header badges: Engine source (`[RULE_ENGINE]` in cyan vs. `[LLM_SEMANTIC]` in purple), Severity (`UNDERCODED` in emerald, `DENIAL_RISK` / `COMPLIANCE_RISK` in amber/rose), `Verified Span` pill, and numeric confidence (`0.96`).
+       * Body: Clear 2-sentence coding rationale, recommended code/modifier fix, and dollar delta (`+$112.00` or `-$180.00 clawback prevented`).
+     - Action Controls & Hotkeys:
+       * `A`: Approve recommended fix (updates live Net Financial Impact counter and advances to next chart).
+       * `R`: Dismiss/Override flag as false positive (updates live Precision/FP metrics and advances).
+       * `J` / `K` or `Down` / `Up`: Navigate next/previous encounter.
+       * `Enter` or `"Re-run Live Audit"` button: Sends current encounter JSON to AWS Lambda Function URL, displays a live spinner + real round-trip latency badge (`e.g., 582ms via AWS Lambda`), and replaces baseline findings with live model output.
+
+
+6. SECURITY, COST CONTROLS & AWS DEPLOYMENT GUIDE
+--------------------------------------------------------------------------------
+6.1 Cost & Abuse Protection Guardrails
+  1. Anthropic Console Hard Spend Limit: Set monthly workspace spend cap to `$7.00` at `platform.claude.com` -> Settings -> Limits.
+  2. AWS Lambda Reserved Concurrency: Configure Reserved Concurrency = `2` on the Lambda function to prevent concurrent request spikes.
+  3. Application-Level Rate Limiter: In-memory sliding window inside `lambda_handler.py` rejecting >20 requests/minute per warm container with HTTP `429`.
+  4. CORS Origin Lock: Restrict AWS Lambda Function URL CORS `AllowOrigins` strictly to your deployed Amplify/Vercel domain (plus `http://localhost:5173` during local development).
+
+6.2 Step-by-Step Deployment Checklist
+  Step 1 (Data Generation - 10 mins):
+    - Export `ANTHROPIC_API_KEY`.
+    - Run `python scripts/generate_benchmark.py` to generate `frontend/src/data/benchmark_25.json` with pre-computed baseline audits.
+  Step 2 (AWS Lambda Backend - 15 mins):
+    - Package `lambda_handler.py` + `anthropic` + `pydantic` into a deployment zip (or deploy via AWS SAM / Serverless Framework).
+    - Create Python 3.12 Lambda function (`syntra-prebill-auditor`), set memory to `256 MB`, timeout to `15s`, Reserved Concurrency to `2`, and add env var `ANTHROPIC_API_KEY`.
+    - Enable **Function URL** (`AuthType: NONE`, CORS enabled) and copy the generated `*.lambda-url.us-west-1.on.aws` endpoint.
+  Step 3 (Vue 3 Frontend - 10 mins):
+    - Set `VITE_AUDIT_API_URL=<your-lambda-function-url>` in `.env.production`.
+    - Run `npm run build` and deploy `dist/` via AWS Amplify Hosting (or Vercel CLI `vercel --prod`).
+    - Verify zero-latency initial load and test one live audit click end-to-end.
+
+
+7. REPOSITORY STRUCTURE & OUTREACH INTEGRATION
+--------------------------------------------------------------------------------
+7.1 Clean GitHub Repository Layout
+  syntra-prebill-audit-harness/
+  |-- README.md                     # Architecture diagram, eval methodology, live link
+  |-- backend/
+  |   |-- lambda_handler.py         # Two-stage deterministic + Claude Haiku auditor
+  |   |-- requirements.txt          # anthropic, pydantic
+  |-- scripts/
+  |   |-- generate_benchmark.py     # Seed-and-mutate synthetic 25-encounter generator
+  |-- frontend/
+      |-- index.html
+      |-- package.json
+      |-- src/
+          |-- App.vue               # Single-file split-pane workbench & hotkey engine
+          |-- main.js
+          |-- style.css
+          |-- data/
+              |-- benchmark_25.json # 25 multi-specialty encounters + baseline results
+
+7.2 README Positioning Highlights
+  - Frame the repository explicitly as an **FDE Pre-Deployment Evaluation & HITL Triage Workbench** rather than a SaaS product clone.
+  - Highlight the three architectural principles most relevant to Syntra's founders:
+    1. Deterministic rules first, LLM semantic reasoning second.
+    2. Zero-hallucination programmatic substring verification on every clinical quote.
+    3. Explicit measurement of False-Positive Rate (alert fatigue) alongside precision/recall to govern the Day-30 Copilot to Day-90 Autopilot transition.
+================================================================================

@@ -1,0 +1,47 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Transform: AWS::Serverless-2016-10-31
+Description: Syntra pre-bill chart-vs-claim auditor (rules -> Claude Haiku -> span verifier) behind a Lambda Function URL.
+
+Parameters:
+  AnthropicApiKey:
+    Type: String
+    NoEcho: true
+    Description: Anthropic API key (set a hard monthly spend cap in the Anthropic Console).
+  AllowedOrigin:
+    Type: String
+    Description: Deployed frontend origin, e.g. https://main.d1234abcd.amplifyapp.com
+  LocalDevOrigin:
+    Type: String
+    Default: http://localhost:5173
+    Description: Local Vite dev origin.
+
+Resources:
+  AuditFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: syntra-prebill-auditor
+      # Run ./build_zip.sh first; it vendors anthropic + pydantic for linux x86_64 / py3.12.
+      CodeUri: syntra-prebill-auditor.zip
+      Handler: lambda_handler.lambda_handler
+      Runtime: python3.12
+      Architectures: [x86_64]
+      MemorySize: 256
+      Timeout: 15
+      ReservedConcurrentExecutions: 2
+      Environment:
+        Variables:
+          ANTHROPIC_API_KEY: !Ref AnthropicApiKey
+      FunctionUrlConfig:
+        AuthType: NONE
+        Cors:
+          AllowOrigins:
+            - !Ref AllowedOrigin
+            - !Ref LocalDevOrigin
+          AllowMethods: [POST]
+          AllowHeaders: [content-type]
+          MaxAge: 600
+
+Outputs:
+  AuditFunctionUrl:
+    Description: Set this as VITE_AUDIT_API_URL in frontend/.env.production
+    Value: !GetAtt AuditFunctionUrl.FunctionUrl
