@@ -5,14 +5,14 @@ This takes about 30 minutes. Infrastructure stays inside the AWS Lambda free tie
 ## 0. Cost guardrails
 
 1. **The $7/month cap is enforced in code** (`backend/spend_guard.py`). You don't need a separate Anthropic organization or a Console limit. To change the cap, set the `MonthlyBudgetUsd` SAM parameter, or `BUDGET_USD` locally.
-2. Create a dedicated Console API key for this demo, so you can revoke it on its own. It must start with `sk-ant-api`.
+2. Create a dedicated Console API key for this demo, so you can revoke it on its own. Check it with `curl -s -o /dev/null -w "%{http_code}" https://api.anthropic.com/v1/models -H "x-api-key: $KEY" -H "anthropic-version: 2023-06-01"` (expect 200).
 
 ## 1. (Optional) Regenerate the baseline with real model output
 
 ```bash
 python3 -m venv backend/.venv
 backend/.venv/bin/pip install -r backend/requirements-dev.txt
-echo 'ANTHROPIC_API_KEY=sk-ant-api...' >> .env                         # repo root, git-ignored
+echo 'ANTHROPIC_API_KEY=sk-ant-...' >> .env                         # repo root, git-ignored
 backend/.venv/bin/python scripts/generate_benchmark.py --live            # Sonnet rewrites notes + Haiku audits
 # or, to keep the seed note text and only run the real Haiku audit:
 backend/.venv/bin/python scripts/generate_benchmark.py --live --skip-rewrite
@@ -49,7 +49,7 @@ The stack output `AuditFunctionUrl` is your API URL.
 
 1. Run `backend/build_zip.sh`.
 2. Lambda → Create function `syntra-prebill-auditor`, runtime Python 3.12, x86_64. Upload the zip and set the handler to `lambda_handler.lambda_handler`.
-3. Configuration → General: set memory to 256 MB and timeout to 15 s.
+3. Configuration → General: set memory to 1024 MB (CPU scales with memory; the SDK import is CPU-bound) and timeout to 15 s.
 4. Configuration → Concurrency: set reserved concurrency to **2**.
 5. Configuration → Environment variables: add `ANTHROPIC_API_KEY`.
 6. DynamoDB → Create table `syntra-prebill-auditor-budget`:

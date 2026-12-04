@@ -57,7 +57,7 @@ Resources:
       Handler: lambda_handler.lambda_handler
       Runtime: python3.12
       Architectures: [x86_64]
-      MemorySize: 256
+      MemorySize: 1024
       Timeout: 15
       ReservedConcurrentExecutions: 2
       Environment:

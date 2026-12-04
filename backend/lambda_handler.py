@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import base64
 import collections
+import faulthandler
 import json
 import os
 import threading
@@ -412,6 +413,19 @@ def _path(event: dict) -> str:
 
 
 def lambda_handler(event: dict, context: Any = None) -> dict:
+    # If the invocation is about to be killed by the Lambda timeout, dump every
+    # thread's stack to CloudWatch first so a hang is diagnosable.
+    remaining = getattr(context, "get_remaining_time_in_millis", None)
+    if remaining:
+        faulthandler.dump_traceback_later(max(remaining() / 1000 - 0.7, 0.5), exit=False)
+    try:
+        return _handle(event)
+    finally:
+        if remaining:
+            faulthandler.cancel_dump_traceback_later()
+
+
+def _handle(event: dict) -> dict:
     try:
         method = _method(event)
         if method == "OPTIONS":

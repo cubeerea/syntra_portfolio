@@ -4,7 +4,7 @@
 
 > Unofficial proof-of-work built for a Forward Deployed Engineer application to Syntra (YC S24). Every chart is **synthetic**. There is no PHI and no affiliation with Syntra.
 
-Live demo: _<add your deployed URL>_ · Screenshots: [`docs/screenshots/`](docs/screenshots/)
+Live demo: **https://syntra-audit.vercel.app** · Screenshots: [`docs/screenshots/`](docs/screenshots/)
 
 ![Workbench](docs/screenshots/workbench.png)
 
@@ -69,16 +69,29 @@ The Anthropic Console's spend limit covers a whole organization. So this project
   - Denial or compliance risk = the billed amount that would be denied or clawed back.
   - For live LLM findings, the server recalculates undercoding deltas from the fee schedule rather than trusting the model's arithmetic.
 
-### Baseline provenance (read this)
+### Baseline provenance and results (read this)
 
-The committed `benchmark_25.json` says `"source": "seeded"`. Rule findings and quote verification come from actually running the Stage 1 and Stage 3 code. The **LLM findings were hand-written** so the app works offline and with no API key. They deliberately include one false positive with a paraphrased (unverified) quote and one low-confidence true positive, so the guardrails have something to catch. The UI shows a `SEEDED BASELINE` badge. To replace the seeded LLM findings with real Claude output, run:
+The committed `benchmark_25.json` has `"source": "live"` and was generated on 2026-12-04 by `scripts/generate_benchmark.py --live`:
 
-```bash
-# put ANTHROPIC_API_KEY=... in the repo-root .env (git-ignored), then:
-backend/.venv/bin/python scripts/generate_benchmark.py --live   # Sonnet rewrite + real Haiku audit, sets source="live"
-```
+1. Claude Sonnet 5.5 rewrote each seeded note into more natural clinical prose. The lines carrying each planted error had to come through verbatim. If any check failed, the seed text was kept instead; all 25 rewrites passed.
+2. The **real pipeline** ran on every chart: Stage 1 rules, Claude Haiku 5.5 and the Stage 3 verifier.
 
-Seeded baseline scores: precision 94.7% (18/19), recall 100%, FP rate 14.3% (1/7). The only false positive is the deliberately unverified-quote case, and the verifier routes it to HITL.
+The full run cost **$0.30**, metered by the in-code spend cap.
+
+| Metric (encounter-level, 25 charts) | Result |
+|---|---|
+| Precision | **100%** (17/17) |
+| Recall | **94.4%** (17/18) |
+| False-positive rate on the 7 clean controls | **0%** (0/7) |
+| Citation grounding (verified quotes) | **100%** (18/18 findings) |
+| Charts auto-submitted at threshold 0.70 / 0.90 / 0.99 | 25 / 20 / 8 |
+
+What the model got wrong is the interesting part:
+
+- **Miss: ENC-019 (negation trap).** The note says the patient *denies* chest pain, and the 2022 MI was *ruled out*, yet the claim still codes active angina I20.9. Haiku didn't flag it. This is the hardest category in the set: no deterministic rule can catch it, and it's where a stronger model, or a dedicated negation check, would earn its cost.
+- **Extra finding: ENC-020.** Haiku correctly caught the LCD problem: a screening echo has no qualifying indication. It also suggested upgrading the visit to 99214 at confidence 0.75. That suggestion isn't in the ground truth. Because its confidence is low, the chart goes to a human at any threshold above 0.75, which is how the routing is meant to work.
+
+Regenerating with `--offline` instead writes the hand-authored seeded baseline. The UI then shows a `SEEDED BASELINE` badge. That baseline deliberately includes one false positive with a paraphrased quote, and it scores precision 94.7%, recall 100% and false-positive rate 14.3%.
 
 ## Repo layout
 
@@ -87,7 +100,7 @@ backend/
   audit_core.py          Stage 1 rules (R1–R4) + Stage 3 verifier + fee schedule (stdlib only)
   lambda_handler.py      Function URL handler: rules → Haiku → verify; rate limit, size limit
   local_server.py        stdlib dev server on :8787 (adds CORS for localhost:5173)
-  template.yaml          AWS SAM: py3.12, 256 MB, 15 s, reserved concurrency 2, Function URL
+  template.yaml          AWS SAM: py3.12, 1024 MB, 15 s, reserved concurrency 2, Function URL
   spend_guard.py         $7/month spend cap (reserve -> settle) + shared rate-limit windows; DynamoDB/file ledger
   build_zip.sh           vendors manylinux wheels into a deployment zip
   tests/                 88 pytest tests (rules, verifier, handler, spend guard, benchmark integrity)

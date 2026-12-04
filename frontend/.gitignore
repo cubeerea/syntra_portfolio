@@ -3,3 +3,7 @@ dist
 .env.production
 .env.local
 .env.*.local
+.vercel
+.env*
+!.env.development
+!.env.production.example
