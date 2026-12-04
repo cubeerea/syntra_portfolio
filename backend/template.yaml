@@ -2,6 +2,10 @@ AWSTemplateFormatVersion: "2010-09-09"
 Transform: AWS::Serverless-2016-10-31
 Description: Syntra pre-bill chart-vs-claim auditor (rules -> Claude Haiku -> span verifier) behind a Lambda Function URL.
 
+Metadata:
+  AWSToolsMetrics:
+    AWSAgentToolkit: aws-cloudformation@3
+
 Parameters:
   AnthropicApiKey:
     Type: String
@@ -9,13 +13,41 @@ Parameters:
     Description: Anthropic API key (set a hard monthly spend cap in the Anthropic Console).
   AllowedOrigin:
     Type: String
-    Description: Deployed frontend origin, e.g. https://main.d1234abcd.amplifyapp.com
+    Default: ""
+    Description: Deployed frontend origin, e.g. https://main.d1234abcd.amplifyapp.com (optional until frontend is deployed).
+  MonthlyBudgetUsd:
+    Type: String
+    Default: "7.00"
+    Description: In-code monthly Anthropic spend cap for this function (enforced via the DynamoDB ledger).
   LocalDevOrigin:
     Type: String
     Default: http://localhost:5173
     Description: Local Vite dev origin.
 
+Conditions:
+  HasAllowedOrigin: !Not [!Equals [!Ref AllowedOrigin, ""]]
+
 Resources:
+  # Spend ledger + shared rate-limit counters. Provisioned 1/1 capacity stays inside
+  # the DynamoDB always-free tier (25 RCU / 25 WCU); TTL deletes expired rate-limit windows.
+  BudgetTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName: syntra-prebill-auditor-budget
+      AttributeDefinitions:
+        - AttributeName: pk
+          AttributeType: S
+      KeySchema:
+        - AttributeName: pk
+          KeyType: HASH
+      BillingMode: PROVISIONED
+      ProvisionedThroughput:
+        ReadCapacityUnits: 1
+        WriteCapacityUnits: 1
+      TimeToLiveSpecification:
+        AttributeName: expires_at
+        Enabled: true
+
   AuditFunction:
     Type: AWS::Serverless::Function
     Properties:
@@ -31,14 +63,28 @@ Resources:
       Environment:
         Variables:
           ANTHROPIC_API_KEY: !Ref AnthropicApiKey
+          BUDGET_TABLE: !Ref BudgetTable
+          BUDGET_USD: !Ref MonthlyBudgetUsd
+          RATE_LIMIT_PER_IP_PER_MIN: "10"
+          GLOBAL_RATE_LIMIT_PER_MIN: "30"
+          GLOBAL_RATE_LIMIT_PER_DAY: "1000"
+      Policies:
+        - Statement:
+            - Effect: Allow
+              Action: [dynamodb:UpdateItem, dynamodb:GetItem]
+              Resource: !GetAtt BudgetTable.Arn
       FunctionUrlConfig:
         AuthType: NONE
         Cors:
-          AllowOrigins:
-            - !Ref AllowedOrigin
-            - !Ref LocalDevOrigin
-          AllowMethods: [POST]
+          # Omit empty AllowedOrigin so AWS::Lambda::Url AllowOrigins minLength >= 1 passes before frontend deploy.
+          AllowOrigins: !If
+            - HasAllowedOrigin
+            - - !Ref AllowedOrigin
+              - !Ref LocalDevOrigin
+            - - !Ref LocalDevOrigin
+          AllowMethods: [GET, POST]
           AllowHeaders: [content-type]
+          ExposeHeaders: [retry-after]
           MaxAge: 600
 
 Outputs:

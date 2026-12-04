@@ -28,11 +28,33 @@ Syntra's wedge is reconciling unstructured clinical notes against structured CPT
 Vue 3 SPA (Vite + Tailwind) ──static JSON baseline──▶ instant first load
         │  "Re-run Live Audit" only
         ▼  HTTPS POST
-AWS Lambda Function URL (Python 3.12, reserved concurrency 2, 20 req/min limiter)
+AWS Lambda Function URL (Python 3.12, reserved concurrency 2, layered rate limits, $7/month spend cap)
   Stage 1  audit_core.run_rule_engine   R1–R4                 <1 ms, $0
   Stage 2  Claude Haiku 5.5              JSON-schema output    ~0.5–1 s
   Stage 3  audit_core.verify_quotes      substring check       <1 ms
 ```
+
+## Cost controls: in-code spend cap and rate limits
+
+The Anthropic Console's spend limit covers a whole organization. So this project enforces its own **$7.00/month** cap in code (`backend/spend_guard.py`), whatever else the organization runs.
+
+- **Reserve, call, settle.** Before every Claude call, the guard atomically reserves a worst-case cost: about 3 characters per token for the input, plus the full `max_tokens` of output at list price. The reservation is refused if it would push the month past the cap. After the call, the reservation is replaced with the exact cost from `response.usage`, priced at whichever model actually served it.
+  - Rejected 4xx requests are not billed, so they release the reservation.
+  - Timeouts and 5xx errors keep the full reservation, because they might have been billed.
+- **Fails closed.** On Lambda, the ledger is a DynamoDB table. It is shared by every container and survives cold starts, and it fits inside the always-free tier. If the ledger is unreachable, or no table is configured, the LLM stage is refused.
+- **Graceful degradation.** Once the cap is reached, the API still answers with deterministic rule findings and `llm_status: "budget_exhausted"`, and the UI explains why.
+- **Visibility.** `GET /budget` reports this month's spend and the remaining budget. Each live audit's latency tooltip shows that call's cost.
+- **Layered rate limits.** Every 429 carries a `Retry-After` header and a `scope`. All limits can be changed through env vars.
+
+  | Scope | Default limit | Where it's counted |
+  |---|---|---|
+  | `ip` | 10 per minute per client | in memory, sliding window |
+  | `container` | 20 per minute per warm container | in memory, sliding window |
+  | `global_minute` | 30 per minute | shared store, fixed window |
+  | `global_day` | 1,000 per day | shared store, fixed window |
+
+  Lambda reserved concurrency (2) caps parallelism underneath all of these.
+- **Local runs.** The local server and the `--live` generator use a file ledger at `.budget/ledger.json`, which git ignores. To make them share the deployed ledger, set `BUDGET_TABLE`. The generator stops without writing anything if the budget runs out partway through a run.
 
 ## Evaluation methodology
 
@@ -52,7 +74,7 @@ AWS Lambda Function URL (Python 3.12, reserved concurrency 2, 20 req/min limiter
 The committed `benchmark_25.json` says `"source": "seeded"`. Rule findings and quote verification come from actually running the Stage 1 and Stage 3 code. The **LLM findings were hand-written** so the app works offline and with no API key. They deliberately include one false positive with a paraphrased (unverified) quote and one low-confidence true positive, so the guardrails have something to catch. The UI shows a `SEEDED BASELINE` badge. To replace the seeded LLM findings with real Claude output, run:
 
 ```bash
-export ANTHROPIC_API_KEY=...
+# put ANTHROPIC_API_KEY=... in the repo-root .env (git-ignored), then:
 backend/.venv/bin/python scripts/generate_benchmark.py --live   # Sonnet rewrite + real Haiku audit, sets source="live"
 ```
 
@@ -66,8 +88,9 @@ backend/
   lambda_handler.py      Function URL handler: rules → Haiku → verify; rate limit, size limit
   local_server.py        stdlib dev server on :8787 (adds CORS for localhost:5173)
   template.yaml          AWS SAM: py3.12, 256 MB, 15 s, reserved concurrency 2, Function URL
+  spend_guard.py         $7/month spend cap (reserve -> settle) + shared rate-limit windows; DynamoDB/file ledger
   build_zip.sh           vendors manylinux wheels into a deployment zip
-  tests/                 63 pytest tests (rules, verifier, handler, benchmark integrity)
+  tests/                 88 pytest tests (rules, verifier, handler, spend guard, benchmark integrity)
 scripts/generate_benchmark.py   seed-and-mutate generator (--offline | --live)
 frontend/                       Vue 3 + Vite + Tailwind v4 workbench (see src/App.vue)
 docs/                           PRD, integration contract, screenshots
@@ -81,7 +104,7 @@ DEPLOY.md                       step-by-step AWS + Vercel/Amplify deployment
 python3 -m venv backend/.venv
 backend/.venv/bin/pip install -r backend/requirements-dev.txt
 backend/.venv/bin/python -m pytest backend/tests -q
-backend/.venv/bin/python backend/local_server.py        # :8787; rules-only unless ANTHROPIC_API_KEY is set
+backend/.venv/bin/python backend/local_server.py        # :8787; reads repo-root .env; rules-only without ANTHROPIC_API_KEY
 
 # frontend (second terminal)
 cd frontend && npm install && npm test && npm run dev   # http://localhost:5173

@@ -2,24 +2,24 @@
 
 This takes about 30 minutes. Infrastructure stays inside the AWS Lambda free tier, and the static frontend hosting is free.
 
-## 0. Cost guardrails (do these first)
+## 0. Cost guardrails
 
-1. **Anthropic Console:** open platform.claude.com → Settings → Limits and set a monthly spend cap of **$7.00**.
-2. Create a dedicated API key for this demo so you can revoke it on its own.
+1. **The $7/month cap is enforced in code** (`backend/spend_guard.py`). You don't need a separate Anthropic organization or a Console limit. To change the cap, set the `MonthlyBudgetUsd` SAM parameter, or `BUDGET_USD` locally.
+2. Create a dedicated Console API key for this demo, so you can revoke it on its own. It must start with `sk-ant-api`.
 
 ## 1. (Optional) Regenerate the baseline with real model output
 
 ```bash
 python3 -m venv backend/.venv
 backend/.venv/bin/pip install -r backend/requirements-dev.txt
-export ANTHROPIC_API_KEY=sk-ant-...
+echo 'ANTHROPIC_API_KEY=sk-ant-api...' >> .env                         # repo root, git-ignored
 backend/.venv/bin/python scripts/generate_benchmark.py --live            # Sonnet rewrites notes + Haiku audits
 # or, to keep the seed note text and only run the real Haiku audit:
 backend/.venv/bin/python scripts/generate_benchmark.py --live --skip-rewrite
 backend/.venv/bin/python -m pytest backend/tests -q
 ```
 
-The run costs well under $1. **About the tests:** with real model output, `test_benchmark_integrity.py` may report the model's true misses or false positives as failures. Those failures are your eval results, not bugs. Note them in the README rather than editing the data.
+The run costs well under $1. It is metered against the same $7 budget in `.budget/ledger.json`, and it prints what it spent. **About the tests:** with real model output, `test_benchmark_integrity.py` may report the model's true misses or false positives as failures. Those failures are your eval results, not bugs. Note them in the README rather than editing the data.
 
 ## 2. Backend: AWS Lambda + Function URL
 
@@ -39,6 +39,9 @@ When `--guided` asks for parameters:
 - **`AnthropicApiKey`:** your API key.
 - **`AllowedOrigin`:** your frontend origin with no trailing slash, e.g. `https://syntra-audit.vercel.app`. If you don't know it yet, deploy the frontend first (step 3), then run `sam deploy` again.
 - **`LocalDevOrigin`:** keep `http://localhost:5173`.
+- **`MonthlyBudgetUsd`:** `7.00`.
+
+The stack also creates the `syntra-prebill-auditor-budget` DynamoDB table. It holds the spend ledger and the shared rate-limit counters, uses 1/1 provisioned capacity (within the always-free tier), and has TTL enabled.
 
 The stack output `AuditFunctionUrl` is your API URL.
 
@@ -49,9 +52,16 @@ The stack output `AuditFunctionUrl` is your API URL.
 3. Configuration → General: set memory to 256 MB and timeout to 15 s.
 4. Configuration → Concurrency: set reserved concurrency to **2**.
 5. Configuration → Environment variables: add `ANTHROPIC_API_KEY`.
-6. Configuration → Function URL: create one with auth type `NONE`.
+6. DynamoDB → Create table `syntra-prebill-auditor-budget`:
+   - Partition key `pk` (String), provisioned capacity 1/1.
+   - Enable TTL on the `expires_at` attribute.
+   - Add the env vars `BUDGET_TABLE=syntra-prebill-auditor-budget` and `BUDGET_USD=7.00`.
+   - Grant the function role `dynamodb:UpdateItem` and `dynamodb:GetItem` on the table.
+
+   **Without `BUDGET_TABLE`, the Lambda refuses all LLM calls.** It fails closed and serves rules only.
+7. Configuration → Function URL: create one with auth type `NONE`.
    - Enable CORS with allowed origins = your frontend origin + `http://localhost:5173`.
-   - Allowed methods: `POST`. Allowed headers: `content-type`.
+   - Allowed methods: `GET, POST`. Allowed headers: `content-type`. Expose headers: `retry-after`.
 
 > The handler deliberately sends **no** CORS headers. The Function URL CORS config supplies them, and duplicate headers make browsers reject the response.
 
@@ -63,11 +73,16 @@ python3 -c "import json;e=json.load(open('frontend/src/data/benchmark_25.json'))
 curl -s -X POST "$URL" -H 'content-type: application/json' --data @/tmp/enc.json | python3 -m json.tool | head -30
 ```
 
-Expect `"llm_status": "ok"` and an `R1` finding for ENC-011.
+Expect `"llm_status": "ok"`, an `R1` finding for ENC-011, and a `budget` block. Check spend at any time:
+
+```bash
+curl -s "${URL}budget" | python3 -m json.tool
+```
 
 **Troubleshooting:**
 - A `403` usually means the Function URL is missing its public invoke permission. Re-create the URL with auth type NONE, or check the resource-based policy for `lambda:InvokeFunctionUrl` (and `lambda:InvokeFunction`) granted to `*`.
 - `llm_status: "skipped_no_key"` means the environment variable isn't set.
+- `budget_unconfigured` means `BUDGET_TABLE` is missing. `budget_unavailable` means the function can't reach DynamoDB; check its IAM permissions.
 
 ## 3. Frontend: Vercel (or AWS Amplify)
 

@@ -18,3 +18,6 @@ dist/
 backend/build/
 .aws-sam/
 .gstack/
+
+# Local spend ledger (real money state; never commit)
+.budget/

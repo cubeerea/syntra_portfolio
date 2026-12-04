@@ -157,6 +157,8 @@ function lineStyle(code) {
           <Icon name="info" :size="14" class="mt-px text-fg-2" />
           <p class="text-fg-2">
             <template v-if="live.llm_status === 'skipped_no_key'"><span class="font-medium text-fg">rules-only: backend has no API key.</span> Stage 2 (LLM) was skipped; only deterministic rule findings are shown.</template>
+            <template v-else-if="live.llm_status === 'budget_exhausted'"><span class="font-medium text-fg">rules-only: monthly LLM budget reached.</span> {{ live.llm_error }} The cap is enforced in code, so the API keeps serving deterministic rule findings until the budget resets.</template>
+            <template v-else-if="live.llm_status === 'budget_unavailable' || live.llm_status === 'budget_unconfigured'"><span class="font-medium text-fg">rules-only: spend ledger unavailable.</span> {{ live.llm_error }} The LLM stage fails closed when spend can't be metered.</template>
             <template v-else><span class="font-medium text-fg">LLM stage failed.</span> {{ live.llm_error || 'Unknown error' }}. Showing rule-engine findings only.</template>
           </p>
         </div>
@@ -258,6 +260,10 @@ function lineStyle(code) {
                   <span v-for="(v, k) in live.stage_timings_ms ?? {}" :key="k" class="flex justify-between"><span class="text-muted">· {{ k }}</span><span class="text-fg-2">{{ v }}ms</span></span>
                   <span class="mt-1 flex justify-between border-t border-line pt-1"><span class="text-muted">model</span><span class="text-fg-2">{{ live.model ?? '—' }}</span></span>
                   <span class="flex justify-between"><span class="text-muted">llm_status</span><span class="text-fg-2">{{ live.llm_status }}</span></span>
+                  <template v-if="live.budget">
+                    <span v-if="live.budget.call_cost_usd != null" class="mt-1 flex justify-between border-t border-line pt-1"><span class="text-muted">call cost</span><span class="text-fg-2">${{ live.budget.call_cost_usd.toFixed(5) }}</span></span>
+                    <span class="flex justify-between" :class="live.budget.call_cost_usd == null && 'mt-1 border-t border-line pt-1'"><span class="text-muted">budget {{ live.budget.period }}</span><span class="text-fg-2">${{ live.budget.spent_usd.toFixed(4) }} / ${{ live.budget.cap_usd.toFixed(2) }}</span></span>
+                  </template>
                 </span>
               </template>
             </Tip>

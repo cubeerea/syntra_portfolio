@@ -36,6 +36,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "backend"))
 
 import audit_core  # noqa: E402  (pure stdlib)
+import spend_guard  # noqa: E402  (pure stdlib; budget ledger shared with the API)
 from audit_core import FEE_SCHEDULE, fee  # noqa: E402
 
 OUT_PATH = ROOT / "frontend" / "src" / "data" / "benchmark_25.json"
@@ -770,6 +771,11 @@ def rewrite_note_live(client, enc: dict) -> tuple[str, bool]:
         "required": ["soap_note"],
         "additionalProperties": False,
     }
+    guard = _require_guard()
+    reservation = guard.reserve(spend_guard.estimate_usd(GENERATOR_MODEL, len(prompt), 16000))
+    if reservation is None:
+        raise BudgetExhausted(f"rewrite of {enc['encounter_id']} would exceed the ${guard.cap / spend_guard.MICRO:.2f} budget")
+    actual = None
     try:
         resp = client.beta.messages.create(
             model=GENERATOR_MODEL,
@@ -779,6 +785,8 @@ def rewrite_note_live(client, enc: dict) -> tuple[str, bool]:
             output_config={"effort": "medium", "format": {"type": "json_schema", "schema": schema}},
             messages=[{"role": "user", "content": prompt}],
         )
+        # A server-side fallback may serve another model; price whatever actually answered.
+        actual = spend_guard.cost_usd(getattr(resp, "model", None) or GENERATOR_MODEL, resp.usage)
         if resp.stop_reason in ("refusal", "max_tokens"):
             return enc["soap_note"], False
         text = next(b.text for b in resp.content if b.type == "text")
@@ -786,6 +794,8 @@ def rewrite_note_live(client, enc: dict) -> tuple[str, bool]:
     except Exception as exc:  # network/API issues -> keep the seed text
         print(f"  rewrite failed ({type(exc).__name__}); keeping seed text", file=sys.stderr)
         return enc["soap_note"], False
+    finally:
+        guard.settle(reservation, actual)
 
     ok = all(h in new_note for h in ("Subjective:", "Objective:", "Assessment/Plan:"))
     ok = ok and all(a in new_note for a in anchors)
@@ -844,6 +854,19 @@ def run_offline(encounters: list[dict]) -> list[dict]:
     return out
 
 
+class BudgetExhausted(RuntimeError):
+    pass
+
+
+def _require_guard() -> spend_guard.SpendGuard:
+    import lambda_handler
+
+    guard = lambda_handler.get_guard()
+    if guard is None:
+        raise BudgetExhausted("no spend ledger configured")
+    return guard
+
+
 def run_live(encounters: list[dict], rewrite: bool) -> list[dict]:
     import lambda_handler  # imports anthropic lazily
 
@@ -859,6 +882,9 @@ def run_live(encounters: list[dict], rewrite: bool) -> list[dict]:
         t0 = time.perf_counter()
         result = lambda_handler.audit_encounter(public, client=client)
         latency = int(round((time.perf_counter() - t0) * 1000))
+        if result["llm_status"].startswith("budget_"):
+            # Never write a half-live baseline that silently lacks LLM findings.
+            raise BudgetExhausted(f"{enc['encounter_id']}: {result['llm_status']} ({result['llm_error']})")
         if result["llm_status"] != "ok":
             print(f"  {enc['encounter_id']}: llm_status={result['llm_status']} {result['llm_error']}", file=sys.stderr)
         out.append(finalize(enc, i, result["findings"], latency, "live"))
@@ -899,6 +925,7 @@ def main() -> None:
     ap.add_argument("--out", type=Path, default=OUT_PATH)
     args = ap.parse_args()
 
+    spend_guard.load_dotenv()
     has_key = bool(os.environ.get("ANTHROPIC_API_KEY"))
     live = args.live or (not args.offline and has_key)
     if live and not has_key:
@@ -907,7 +934,16 @@ def main() -> None:
     encounters = build_encounters()
     if live:
         print(f"LIVE mode: rewrite={'off' if args.skip_rewrite else GENERATOR_MODEL}, audit={AUDIT_MODEL}")
-        built = run_live(encounters, rewrite=not args.skip_rewrite)
+        guard = _require_guard()
+        before = guard.status()
+        print(f"Budget {before['period']}: ${before['spent_usd']:.4f} spent of ${before['cap_usd']:.2f}")
+        try:
+            built = run_live(encounters, rewrite=not args.skip_rewrite)
+        except BudgetExhausted as exc:
+            sys.exit(f"Aborted, nothing written: {exc}")
+        after = guard.status()
+        print(f"This run cost ${after['spent_usd'] - before['spent_usd']:.4f}; "
+              f"${after['remaining_usd']:.4f} of the ${after['cap_usd']:.2f} budget left")
     else:
         print("OFFLINE mode: seeded LLM findings + real rule engine + real verifier")
         built = run_offline(encounters)

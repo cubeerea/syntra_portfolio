@@ -17,11 +17,18 @@ import time
 from typing import Any
 
 import audit_core
+import spend_guard
 
 MODEL = "claude-haiku-5-5"
 MAX_BODY_BYTES = 64 * 1024
-RATE_LIMIT_PER_MIN = 20
 RATE_WINDOW_S = 60.0
+# Layered rate limits (all overridable via env):
+#   per-IP and per-container: in-memory sliding windows, free and instant
+#   global per-minute and per-day: fixed windows in the shared ledger store (DynamoDB on Lambda)
+RATE_LIMIT_PER_MIN = int(os.environ.get("RATE_LIMIT_PER_MIN", "20"))          # per warm container
+RATE_LIMIT_PER_IP_PER_MIN = int(os.environ.get("RATE_LIMIT_PER_IP_PER_MIN", "10"))
+GLOBAL_RATE_LIMIT_PER_MIN = int(os.environ.get("GLOBAL_RATE_LIMIT_PER_MIN", "30"))
+GLOBAL_RATE_LIMIT_PER_DAY = int(os.environ.get("GLOBAL_RATE_LIMIT_PER_DAY", "1000"))
 LLM_EFFORT = os.environ.get("AUDIT_EFFORT", "low")
 LLM_MAX_TOKENS = 4096
 LLM_CATEGORIES = (
@@ -32,26 +39,90 @@ SEVERITIES = ("UNDERCODED", "DENIAL_RISK", "COMPLIANCE_RISK")
 STRIP_FIELDS = ("ground_truth", "baseline_audit")
 
 # ---------------------------------------------------------------------------
-# Rate limiter: in-memory sliding window, per warm container.
+# Rate limiters: in-memory sliding windows (per container, per client IP).
 # ---------------------------------------------------------------------------
 _rate_lock = threading.Lock()
 _rate_hits: collections.deque[float] = collections.deque()
+_ip_hits: dict[str, collections.deque[float]] = {}
+MAX_TRACKED_IPS = 5000
+
+
+def _slide(hits: collections.deque[float], limit: int, now: float) -> float | None:
+    """Sliding-window check; records the hit if allowed. Returns retry-after seconds if limited."""
+    while hits and now - hits[0] >= RATE_WINDOW_S:
+        hits.popleft()
+    if len(hits) >= limit:
+        return RATE_WINDOW_S - (now - hits[0])
+    hits.append(now)
+    return None
 
 
 def _rate_limited(now: float | None = None) -> bool:
+    """Per-container limit (kept for backwards compatibility with tests)."""
+    return _check_local_limits(None, now) is not None
+
+
+def _check_local_limits(ip: str | None, now: float | None = None) -> tuple[str, int] | None:
     now = time.monotonic() if now is None else now
     with _rate_lock:
-        while _rate_hits and now - _rate_hits[0] >= RATE_WINDOW_S:
-            _rate_hits.popleft()
-        if len(_rate_hits) >= RATE_LIMIT_PER_MIN:
-            return True
-        _rate_hits.append(now)
-        return False
+        if ip and RATE_LIMIT_PER_IP_PER_MIN > 0:
+            if ip not in _ip_hits and len(_ip_hits) >= MAX_TRACKED_IPS:
+                # Drop idle IPs first; if every tracked IP is active, evict the oldest entry.
+                for k in [k for k, d in _ip_hits.items() if not d or now - d[-1] >= RATE_WINDOW_S]:
+                    del _ip_hits[k]
+                if len(_ip_hits) >= MAX_TRACKED_IPS:
+                    del _ip_hits[next(iter(_ip_hits))]
+            wait = _slide(_ip_hits.setdefault(ip, collections.deque()), RATE_LIMIT_PER_IP_PER_MIN, now)
+            if wait is not None:
+                return "ip", max(1, int(wait + 0.999))
+        wait = _slide(_rate_hits, RATE_LIMIT_PER_MIN, now)
+        if wait is not None:
+            if ip and _ip_hits.get(ip):
+                _ip_hits[ip].pop()  # don't charge the IP for a request we rejected
+            return "container", max(1, int(wait + 0.999))
+    return None
 
 
 def reset_rate_limiter() -> None:
     with _rate_lock:
         _rate_hits.clear()
+        _ip_hits.clear()
+
+
+# ---------------------------------------------------------------------------
+# Budget guard + shared limiter (lazy; tests swap these out)
+# ---------------------------------------------------------------------------
+_UNSET = object()
+_guard: Any = _UNSET
+_shared_limiter: Any = _UNSET
+
+
+def get_guard() -> spend_guard.SpendGuard | None:
+    """None means no durable ledger is configured (Lambda without BUDGET_TABLE): refuse LLM calls."""
+    global _guard
+    if _guard is _UNSET:
+        store = spend_guard.store_from_env()
+        _guard = None if store is None else spend_guard.SpendGuard(store, spend_guard.cap_from_env())
+    return _guard
+
+
+def get_shared_limiter() -> spend_guard.SharedLimiter | None:
+    global _shared_limiter
+    if _shared_limiter is _UNSET:
+        guard = get_guard()
+        _shared_limiter = None if guard is None else spend_guard.SharedLimiter(
+            guard.store, GLOBAL_RATE_LIMIT_PER_MIN, GLOBAL_RATE_LIMIT_PER_DAY)
+    return _shared_limiter
+
+
+def _check_shared_limits() -> tuple[str, int] | None:
+    limiter = get_shared_limiter()
+    if limiter is None:
+        return None
+    try:
+        return limiter.check()
+    except spend_guard.LedgerUnavailable:
+        return None  # fail open on rate limiting only; the budget guard still fails closed
 
 
 # ---------------------------------------------------------------------------
@@ -148,8 +219,12 @@ def build_user_message(encounter: dict, rule_findings: list[dict]) -> str:
 # ---------------------------------------------------------------------------
 # Stage 2: Claude Haiku semantic audit
 # ---------------------------------------------------------------------------
-def run_llm_audit(encounter: dict, rule_findings: list[dict], client=None) -> list[dict]:
-    """Call Claude with a JSON-schema structured output and return contract-shaped findings."""
+def run_llm_audit(encounter: dict, rule_findings: list[dict], client=None, meter=None) -> list[dict]:
+    """Call Claude with a JSON-schema structured output and return contract-shaped findings.
+
+    `meter(response)` (if given) is called as soon as the API responds, before any
+    parsing that could raise, so spend is always recorded.
+    """
     import anthropic
 
     models = _models()
@@ -168,6 +243,8 @@ def run_llm_audit(encounter: dict, rule_findings: list[dict], client=None) -> li
             "format": {"type": "json_schema", "schema": anthropic.transform_schema(AuditReport)},
         },
     )
+    if meter is not None:
+        meter(response)
     if response.stop_reason == "refusal":
         raise RuntimeError("model declined the request (stop_reason=refusal)")
     if response.stop_reason == "max_tokens":
@@ -216,14 +293,11 @@ def audit_encounter(encounter: dict, client=None) -> dict:
     rule_findings = audit_core.run_rule_engine(encounter)
     t1 = time.perf_counter()
 
-    llm_status, llm_error, llm_findings = "ok", None, []
+    llm_status, llm_error, llm_findings, budget = "ok", None, [], None
     if client is None and not os.environ.get("ANTHROPIC_API_KEY"):
         llm_status = "skipped_no_key"
     else:
-        try:
-            llm_findings = _dedupe(rule_findings, run_llm_audit(encounter, rule_findings, client))
-        except Exception as exc:  # surface a short reason, never a stack trace
-            llm_status, llm_error = "error", f"{type(exc).__name__}: {str(exc)[:200]}"
+        llm_status, llm_error, llm_findings, budget = _guarded_llm_audit(encounter, rule_findings, client)
     t2 = time.perf_counter()
 
     findings = audit_core.verify_quotes(rule_findings + llm_findings, encounter.get("soap_note") or "")
@@ -240,15 +314,91 @@ def audit_encounter(encounter: dict, client=None) -> dict:
             "verify": round((t3 - t2) * 1000, 3),
         },
         "findings": findings,
+        "budget": budget,
     }
 
 
-def _response(status: int, payload: dict) -> dict:
+def _guarded_llm_audit(encounter: dict, rule_findings: list[dict], client) -> tuple[str, str | None, list[dict], dict | None]:
+    """Reserve worst-case spend, call the model, settle to actual usage. Fails closed."""
+    guard = get_guard()
+    if guard is None:
+        return "budget_unconfigured", "No durable spend ledger (set BUDGET_TABLE); LLM stage disabled.", [], None
+    prompt_chars = len(SYSTEM_PROMPT) + len(build_user_message(encounter, rule_findings))
+    estimate = spend_guard.estimate_usd(MODEL, prompt_chars, LLM_MAX_TOKENS)
+    try:
+        reservation = guard.reserve(estimate)
+    except spend_guard.LedgerUnavailable:
+        return "budget_unavailable", "Spend ledger unreachable; LLM stage disabled (fail closed).", [], None
+    if reservation is None:
+        return "budget_exhausted", f"Monthly LLM budget of ${guard.cap / spend_guard.MICRO:.2f} reached.", [], _budget_status(guard)
+
+    actual: list[float] = []
+
+    def meter(response) -> None:
+        usage = getattr(response, "usage", None)
+        if usage is not None:
+            actual.append(spend_guard.cost_usd(getattr(response, "model", None) or MODEL, usage))
+
+    status, error, findings = "ok", None, []
+    try:
+        findings = _dedupe(rule_findings, run_llm_audit(encounter, rule_findings, client, meter=meter))
+    except Exception as exc:  # surface a short reason, never a stack trace
+        status, error = "error", f"{type(exc).__name__}: {str(exc)[:200]}"
+        code = getattr(exc, "status_code", None)
+        if not actual and isinstance(code, int) and 400 <= code < 500:
+            # The API rejected the request before inference (bad key, invalid request,
+            # 429...), so nothing was billed: release the reservation. Timeouts, network
+            # errors and 5xx keep the full reservation, because they may have been billed.
+            actual.append(0.0)
+    finally:
+        try:
+            guard.settle(reservation, actual[0] if actual else None)
+        except spend_guard.LedgerUnavailable:
+            pass  # the reservation stays charged, which over-counts (safe)
+    return status, error, findings, _budget_status(guard, actual[0] if actual else None)
+
+
+def _budget_status(guard, call_cost: float | None = None) -> dict | None:
+    try:
+        status = guard.status()
+    except spend_guard.LedgerUnavailable:
+        return None
+    if call_cost is not None:
+        status["call_cost_usd"] = round(call_cost, 6)
+    return status
+
+
+def _response(status: int, payload: dict, headers: dict | None = None) -> dict:
     return {
         "statusCode": status,
-        "headers": {"Content-Type": "application/json"},
+        "headers": {"Content-Type": "application/json", **(headers or {})},
         "body": json.dumps(payload),
     }
+
+
+def _source_ip(event: dict) -> str | None:
+    ctx = event.get("requestContext") or {}
+    return (ctx.get("http") or {}).get("sourceIp") or (ctx.get("identity") or {}).get("sourceIp")
+
+
+def _too_many(scope: str, retry_after: int) -> dict:
+    limits = {"ip": RATE_LIMIT_PER_IP_PER_MIN, "container": RATE_LIMIT_PER_MIN,
+              "global_minute": GLOBAL_RATE_LIMIT_PER_MIN, "global_day": GLOBAL_RATE_LIMIT_PER_DAY}
+    return _response(429, {"error": "rate_limited", "scope": scope, "limit": limits.get(scope),
+                           "limit_per_minute": RATE_LIMIT_PER_MIN, "retry_after_s": retry_after},
+                     {"Retry-After": str(retry_after)})
+
+
+def budget_endpoint() -> dict:
+    guard = get_guard()
+    if guard is None:
+        return _response(200, {"configured": False})
+    status = _budget_status(guard)
+    if status is None:
+        return _response(503, {"error": "ledger_unavailable"})
+    return _response(200, {"configured": True, **status, "rate_limits": {
+        "per_ip_per_min": RATE_LIMIT_PER_IP_PER_MIN, "per_container_per_min": RATE_LIMIT_PER_MIN,
+        "global_per_min": GLOBAL_RATE_LIMIT_PER_MIN, "global_per_day": GLOBAL_RATE_LIMIT_PER_DAY}})
 
 
 def _method(event: dict) -> str:
@@ -256,21 +406,29 @@ def _method(event: dict) -> str:
     return ((ctx.get("http") or {}).get("method") or event.get("httpMethod") or "").upper()
 
 
+def _path(event: dict) -> str:
+    ctx = event.get("requestContext") or {}
+    return (ctx.get("http") or {}).get("path") or event.get("rawPath") or event.get("path") or ""
+
+
 def lambda_handler(event: dict, context: Any = None) -> dict:
     try:
         method = _method(event)
         if method == "OPTIONS":
             return {"statusCode": 204, "headers": {}, "body": ""}
+        if method == "GET" and _path(event).rstrip("/").endswith("/budget"):
+            return budget_endpoint()
         if method != "POST":
-            return _response(405, {"error": "method_not_allowed", "allowed": ["POST", "OPTIONS"]})
+            return _response(405, {"error": "method_not_allowed", "allowed": ["POST", "OPTIONS", "GET /budget"]})
 
         raw = event.get("body") or ""
         body = base64.b64decode(raw) if event.get("isBase64Encoded") else raw.encode("utf-8")
         if len(body) > MAX_BODY_BYTES:
             return _response(413, {"error": "payload_too_large", "max_bytes": MAX_BODY_BYTES})
 
-        if _rate_limited():
-            return _response(429, {"error": "rate_limited", "limit_per_minute": RATE_LIMIT_PER_MIN})
+        limited = _check_local_limits(_source_ip(event)) or _check_shared_limits()
+        if limited:
+            return _too_many(*limited)
 
         try:
             payload = json.loads(body.decode("utf-8"))

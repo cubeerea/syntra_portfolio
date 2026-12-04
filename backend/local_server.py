@@ -14,7 +14,11 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from lambda_handler import MAX_BODY_BYTES, lambda_handler  # noqa: E402
+import spend_guard  # noqa: E402
+
+spend_guard.load_dotenv()  # repo-root .env (ANTHROPIC_API_KEY, BUDGET_USD, ...); never overrides real env vars
+
+from lambda_handler import MAX_BODY_BYTES, get_guard, lambda_handler  # noqa: E402
 
 ALLOWED_ORIGINS = {"http://localhost:5173", "http://127.0.0.1:5173"}
 
@@ -27,16 +31,17 @@ class Handler(BaseHTTPRequestHandler):
         if origin in ALLOWED_ORIGINS:
             self.send_header("Access-Control-Allow-Origin", origin)
             self.send_header("Vary", "Origin")
-            self.send_header("Access-Control-Allow-Methods", "POST, OPTIONS")
+            self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
             self.send_header("Access-Control-Allow-Headers", "Content-Type")
             self.send_header("Access-Control-Max-Age", "600")
+            self.send_header("Access-Control-Expose-Headers", "Retry-After")
 
     def _dispatch(self, method: str) -> None:
         length = int(self.headers.get("Content-Length") or 0)
         # Read at most one byte past the limit so the handler can return 413 without buffering huge bodies.
         body = self.rfile.read(min(length, MAX_BODY_BYTES + 1)) if length else b""
         event = {
-            "requestContext": {"http": {"method": method, "path": self.path}},
+            "requestContext": {"http": {"method": method, "path": self.path, "sourceIp": self.client_address[0]}},
             "headers": {k.lower(): v for k, v in self.headers.items()},
             "body": body.decode("utf-8", errors="replace"),
             "isBase64Encoded": False,
@@ -75,6 +80,11 @@ def main() -> None:
     httpd = ThreadingHTTPServer(("127.0.0.1", port), Handler)
     key = "set" if os.environ.get("ANTHROPIC_API_KEY") else "NOT set (llm_status will be skipped_no_key)"
     print(f"Local audit API on http://localhost:{port}  (ANTHROPIC_API_KEY {key})", flush=True)
+    guard = get_guard()
+    if guard is not None:
+        b = guard.status()
+        print(f"LLM budget {b['period']}: ${b['spent_usd']:.4f} spent / ${b['cap_usd']:.2f} cap "
+              f"(${b['remaining_usd']:.4f} left) -- ledger: {getattr(guard.store, 'path', type(guard.store).__name__)}", flush=True)
     try:
         httpd.serve_forever()
     except KeyboardInterrupt:

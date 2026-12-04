@@ -21,7 +21,7 @@ mkdir -p "$BUILD_DIR"
   --upgrade \
   --quiet
 
-cp audit_core.py lambda_handler.py "$BUILD_DIR"/
+cp audit_core.py spend_guard.py lambda_handler.py "$BUILD_DIR"/
 find "$BUILD_DIR" -type d -name "__pycache__" -prune -exec rm -rf {} +
 
 (cd "$BUILD_DIR" && zip -qr9 "../$ZIP_NAME" .)

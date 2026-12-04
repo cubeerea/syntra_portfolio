@@ -249,7 +249,16 @@ async function runLive() {
     }
     const clientMs = Math.round(performance.now() - t0)
     if (res.status === 429) {
-      throw new LiveError('Rate limited (HTTP 429)', 'The audit API allows 20 requests per minute. Wait a moment, then press Enter again.')
+      const retry = Number(res.headers.get('Retry-After') ?? body?.retry_after_s) || null
+      const scopes = {
+        ip: `this client's limit of ${body?.limit ?? 10} audits per minute`,
+        container: `the per-instance limit of ${body?.limit ?? 20} audits per minute`,
+        global_minute: `the global limit of ${body?.limit ?? 30} audits per minute`,
+        global_day: `the global daily limit of ${body?.limit ?? 1000} audits`,
+      }
+      const what = scopes[body?.scope] ?? 'the audit API rate limit'
+      const when = retry ? ` Try again in ${retry > 120 ? `${Math.ceil(retry / 3600)}h` : `${retry}s`}.` : ' Wait a moment, then press Enter again.'
+      throw new LiveError('Rate limited (HTTP 429)', `Hit ${what}.${when} Baseline findings are unchanged.`)
     }
     if (!res.ok) {
       throw new LiveError(`Audit API error (HTTP ${res.status})`, body?.error ?? body?.message ?? (res.statusText || 'Unexpected response from the audit API.'))
@@ -262,6 +271,7 @@ async function runLive() {
       model: body.model ?? null,
       llm_status: body.llm_status ?? 'ok',
       llm_error: body.llm_error ?? null,
+      budget: body.budget ?? null,
       latency_ms: body.latency_ms ?? null,
       stage_timings_ms: body.stage_timings_ms ?? null,
       client_ms: clientMs,

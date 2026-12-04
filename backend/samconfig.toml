@@ -1,0 +1,14 @@
+version = 0.1
+
+[default.deploy.parameters]
+stack_name = "syntra-prebill-auditor"
+resolve_s3 = true
+s3_prefix = "syntra-prebill-auditor"
+region = "us-west-1"
+confirm_changeset = true
+capabilities = "CAPABILITY_IAM"
+parameter_overrides = "AllowedOrigin=\"\" LocalDevOrigin=\"http://localhost:5173\""
+image_repositories = []
+
+[default.global.parameters]
+region = "us-west-1"
