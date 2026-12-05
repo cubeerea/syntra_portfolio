@@ -10,6 +10,7 @@ const props = defineProps({
   activeKey: { type: String, default: null }, // hovered ?? pinned
   scrollKey: { type: String, default: null }, // pinned only: drives smooth scroll
   view: { type: String, default: 'soap' },
+  shown: { type: Boolean, default: true }, // false while hidden behind a mobile tab
 })
 const emit = defineEmits(['update:view', 'hover', 'pin'])
 
@@ -68,7 +69,15 @@ watch(
 watch(
   () => [props.scrollKey, props.encounter?.encounter_id, props.view],
   ([key]) => {
-    if (props.view === 'soap') scrollToKey(key)
+    if (props.view === 'soap' && props.shown) scrollToKey(key)
+  },
+  { flush: 'post' },
+)
+// revealed on mobile: jump straight to the pinned evidence
+watch(
+  () => props.shown,
+  (shown) => {
+    if (shown && props.view === 'soap') scrollToKey(props.scrollKey, false)
   },
   { flush: 'post' },
 )
@@ -80,17 +89,17 @@ const VIEWS = [
 </script>
 
 <template>
-  <section class="flex min-w-0 flex-1 basis-0 flex-col border-r border-line bg-canvas" aria-label="Clinical documentation">
-    <div class="flex h-11 shrink-0 items-center gap-3 border-b border-line px-5">
-      <h2 class="label">Clinical documentation</h2>
-      <div class="ml-auto flex rounded-[3px] border border-line p-0.5" role="tablist" aria-label="Note view">
+  <section class="@container flex min-h-0 min-w-0 flex-1 basis-0 flex-col bg-canvas md:border-r md:border-line" aria-label="Clinical documentation">
+    <div class="flex h-11 shrink-0 items-center gap-3 border-b border-line px-4 sm:px-5">
+      <h2 class="label @max-xl:sr-only">Clinical documentation</h2>
+      <div class="flex rounded-[3px] border border-line p-0.5 @max-xl:flex-1 @xl:ml-auto" role="tablist" aria-label="Note view">
         <button
           v-for="v in VIEWS"
           :key="v.key"
           type="button"
           role="tab"
           :aria-selected="view === v.key"
-          class="flex items-center gap-2 rounded-[2px] px-2.5 py-1 text-xs transition-colors duration-150"
+          class="flex items-center justify-center gap-2 rounded-[2px] px-2.5 py-1 text-xs whitespace-nowrap transition-colors duration-150 @max-xl:flex-1 @max-xl:py-1.5"
           :class="view === v.key ? 'bg-raised text-fg' : 'text-muted hover:text-fg'"
           @click="emit('update:view', v.key)"
         >
@@ -100,8 +109,8 @@ const VIEWS = [
       </div>
     </div>
 
-    <div v-if="encounter" class="flex shrink-0 items-center gap-x-4 border-b border-line bg-surface/60 px-5 py-2 text-2xs whitespace-nowrap text-muted">
-      <span class="font-mono text-fg-2">{{ displayId(encounter.encounter_id) }}</span>
+    <div v-if="encounter" class="flex shrink-0 flex-wrap items-center gap-x-4 gap-y-1 border-b border-line bg-surface/60 px-4 py-2 text-2xs whitespace-nowrap text-muted @xl:flex-nowrap sm:px-5">
+      <span class="font-mono text-fg-2 max-xl:hidden">{{ displayId(encounter.encounter_id) }}</span>
       <span>{{ encounter.specialty }}</span>
       <span class="font-mono">{{ encounter.patient_meta?.age }}{{ encounter.patient_meta?.sex }}</span>
       <span class="min-w-0 truncate" :title="encounter.patient_meta?.payer">{{ encounter.patient_meta?.payer }}</span>
@@ -110,7 +119,7 @@ const VIEWS = [
 
     <div
       v-if="view === 'soap' && missing"
-      class="flex shrink-0 items-start gap-2.5 border-b border-line bg-compliance/[0.06] px-5 py-2.5 text-xs leading-relaxed"
+      class="flex shrink-0 items-start gap-2.5 border-b border-line bg-compliance/[0.06] px-4 py-2.5 sm:px-5 text-xs leading-relaxed"
       role="status"
     >
       <Icon name="alert" :size="14" class="mt-px text-compliance" />
@@ -127,7 +136,7 @@ const VIEWS = [
       <div v-if="!encounter" class="p-6 text-sm text-muted">Select an encounter from the queue.</div>
 
       <!-- normalized SOAP -->
-      <article v-else-if="view === 'soap'" class="max-w-[78ch] px-6 pt-5 pb-[40vh]">
+      <article v-else-if="view === 'soap'" class="max-w-[78ch] px-4 pt-5 pb-[40vh] sm:px-6">
         <section v-for="(sec, si) in sections" :key="si" class="mb-6 last:mb-0">
           <h3 v-if="sec.title" class="mb-2 flex items-center gap-3">
             <span class="label text-fg-2">
@@ -144,7 +153,7 @@ const VIEWS = [
             </span>
             <span class="h-px flex-1 bg-line" aria-hidden="true" />
           </h3>
-          <p class="text-[14px] leading-[1.7] whitespace-pre-wrap text-fg-2">
+          <p class="text-[15px] leading-[1.7] break-words whitespace-pre-wrap text-fg-2 sm:text-[14px]">
             <template v-for="seg in segs(sec.bodyStart, sec.bodyEnd)" :key="seg.start">
               <mark
                 v-if="seg.ids.length"
@@ -164,13 +173,13 @@ const VIEWS = [
 
       <!-- raw legacy dump -->
       <div v-else class="pb-24">
-        <p class="border-b border-line px-5 py-2 text-2xs text-muted">
+        <p class="border-b border-line px-4 py-2 text-2xs text-muted sm:px-5">
           Unparsed export as received from the source EHR. The normalized view is produced by the ingestion step.
         </p>
         <div class="py-3 font-mono text-[12px] leading-[1.75]" role="region" aria-label="Raw legacy EHR export">
           <div v-for="(line, li) in rawLines" :key="li" class="flex hover:bg-surface/70">
-            <span class="w-12 shrink-0 pr-4 text-right text-faint select-none" aria-hidden="true">{{ li + 1 }}</span>
-            <code class="min-w-0 pr-5 break-all whitespace-pre-wrap"><span
+            <span class="w-9 shrink-0 pr-3 text-right text-faint select-none sm:w-12 sm:pr-4" aria-hidden="true">{{ li + 1 }}</span>
+            <code class="min-w-0 pr-4 break-all sm:pr-5 whitespace-pre-wrap"><span
               v-for="(tok, ti) in line"
               :key="ti"
               :class="RAW_CLASS[tok.kind]"

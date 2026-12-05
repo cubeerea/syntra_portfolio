@@ -56,20 +56,20 @@ function onRowKey(e) {
 </script>
 
 <template>
-  <nav class="flex w-[260px] shrink-0 flex-col border-r border-line bg-canvas" aria-label="Encounter triage queue">
+  <nav class="flex min-h-0 w-full shrink-0 flex-col bg-canvas xl:w-[260px] xl:border-r xl:border-line" aria-label="Encounter triage queue">
     <div class="flex items-center justify-between px-4 pt-3 pb-2">
       <h2 class="label">Queue</h2>
       <span class="font-mono text-2xs tabular-nums text-muted">{{ rows.length }} / {{ counts.all }} charts</span>
     </div>
 
-    <div class="grid grid-cols-2 gap-1 px-3 pb-3" role="group" aria-label="Filter encounters">
+    <div class="grid grid-cols-2 gap-1.5 px-3 pb-3 sm:grid-cols-4 xl:grid-cols-2 xl:gap-1" role="group" aria-label="Filter encounters">
       <button
         v-for="f in FILTERS"
         :key="f.key"
         type="button"
         :aria-pressed="filter === f.key"
         :aria-label="`Show ${f.label}: ${counts[f.key]} encounters`"
-        class="flex h-7 items-center justify-between rounded-[3px] border px-2 text-xs transition-colors duration-150"
+        class="flex h-9 items-center justify-between rounded-[3px] border px-2.5 text-xs xl:h-7 xl:px-2 transition-colors duration-150"
         :class="filter === f.key
           ? 'border-fg/80 bg-fg text-canvas'
           : 'border-line text-fg-2 hover:border-line-strong hover:bg-surface hover:text-fg'"
@@ -86,7 +86,7 @@ function onRowKey(e) {
           type="button"
           :data-enc="row.enc.encounter_id"
           :aria-current="row.enc.encounter_id === selectedId ? 'true' : undefined"
-          class="group relative flex w-full flex-col gap-1.5 border-b border-line/70 px-4 py-2.5 text-left transition-colors duration-100 focus-visible:-outline-offset-2"
+          class="group relative flex w-full flex-col gap-1.5 border-b border-line/70 px-4 py-3 text-left xl:py-2.5 transition-colors duration-100 focus-visible:-outline-offset-2"
           :class="row.enc.encounter_id === selectedId ? 'bg-raised' : 'hover:bg-surface'"
           @click="emit('select', row.enc.encounter_id)"
           @keydown="onRowKey"
@@ -144,7 +144,7 @@ function onRowKey(e) {
     <div class="border-t border-line px-4 py-3">
       <button
         type="button"
-        class="flex w-full items-center justify-center gap-1.5 rounded-[3px] border px-2 py-1.5 text-xs transition-colors duration-150"
+        class="flex w-full items-center justify-center gap-1.5 rounded-[3px] border px-2 py-2.5 text-xs xl:py-1.5 transition-colors duration-150"
         :class="confirming ? 'border-compliance/60 text-compliance hover:bg-compliance/10' : 'border-line text-muted hover:border-line-strong hover:text-fg'"
         @click="onReset"
       >

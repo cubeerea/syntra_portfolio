@@ -9,7 +9,9 @@ import {
   REVIEW, computeMetrics, currentFindings, routeEncounter, filterEncounters, reviewOf,
   toApiEncounter, formatUsd,
 } from './lib/metrics.js'
-import { findingKey, displayId } from './lib/ui.js'
+import { findingKey, displayId, SPECIALTY_ABBR } from './lib/ui.js'
+import { useMediaQuery } from './lib/media.js'
+import Icon from './components/Icon.vue'
 
 const meta = benchmark.meta ?? {}
 const encounters = benchmark.encounters ?? []
@@ -53,6 +55,41 @@ watch(
   { deep: true },
 )
 
+// ---------------- layout ----------------
+// >= xl (1280): queue | note | claim side by side.
+// md..xl (768-1279): Queue tab, or an Audit tab with note | claim side by side.
+// < md: one pane at a time (Queue / Note / Claim) behind a bottom tab bar.
+const isDesktop = useMediaQuery('(min-width: 1280px)')
+const isSplit = useMediaQuery('(min-width: 768px)')
+const tab = ref('queue') // 'queue' | 'note' | 'claim'
+const TABS = [
+  { key: 'queue', label: 'Queue', icon: 'list', show: '' },
+  { key: 'note', label: 'Note', icon: 'note', show: 'md:hidden' },
+  { key: 'claim', label: 'Claim', icon: 'receipt', show: 'md:hidden' },
+  { key: 'audit', label: 'Audit', icon: 'receipt', show: 'max-md:hidden' },
+]
+const tabActive = (k) => (k === 'audit' ? tab.value !== 'queue' : tab.value === k)
+// which panes are hidden below xl, per tab
+const paneClass = computed(() => ({
+  queue: tab.value === 'queue' ? '' : 'max-xl:hidden',
+  note: tab.value === 'queue' ? 'max-xl:hidden' : tab.value === 'claim' ? 'max-md:hidden' : '',
+  claim: tab.value === 'queue' ? 'max-xl:hidden' : tab.value === 'note' ? 'max-md:hidden' : '',
+}))
+function setTab(t) {
+  if (t === 'audit') t = 'claim'
+  hoverKey.value = null // touch has no mouseleave: drop sticky hover between panes
+  tab.value = t
+}
+function openFromQueue(id) {
+  selectedId.value = id
+  if (!isDesktop.value) setTab('claim')
+}
+function showEvidence(key) {
+  pinnedKey.value = key
+  view.value = 'soap'
+  setTab('note')
+}
+
 // ---------------- derived state ----------------
 const filter = ref('all')
 const selectedId = ref(encounters[0]?.encounter_id ?? null)
@@ -92,6 +129,11 @@ const ticks = computed(() =>
     .filter(([, r]) => r.minConfidence !== null && r.allVerified)
     .map(([id, r]) => ({ id, conf: r.minConfidence })),
 )
+
+const position = computed(() => {
+  const i = visible.value.findIndex((e) => e.encounter_id === selectedId.value)
+  return i === -1 ? null : { i, n: visible.value.length }
+})
 
 const selected = computed(() => encounters.find((e) => e.encounter_id === selectedId.value) ?? null)
 const selFindings = computed(() => (selected.value ? findingsById.value[selected.value.encounter_id] : []))
@@ -351,7 +393,7 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <div class="flex h-screen flex-col overflow-hidden">
+  <div class="flex h-dvh flex-col overflow-hidden">
     <TelemetryBar
       v-model:threshold="threshold"
       :metrics="metrics"
@@ -359,18 +401,55 @@ onBeforeUnmount(() => {
       :ticks="ticks"
       :total="encounters.length"
     />
+    <!-- small screens: current chart + prev/next, on the detail tabs -->
+    <div
+      v-if="selected && tab !== 'queue'"
+      class="flex h-11 shrink-0 items-center gap-1 border-b border-line bg-surface px-1.5 xl:hidden"
+    >
+      <button
+        type="button"
+        class="flex size-10 items-center justify-center rounded-[3px] text-fg-2 hover:bg-raised hover:text-fg disabled:opacity-30"
+        :disabled="!position || position.i === 0"
+        aria-label="Previous chart"
+        @click="move(-1)"
+      >
+        <Icon name="chevron-left" :size="16" />
+      </button>
+      <button type="button" class="flex min-w-0 flex-1 items-center justify-center gap-2 rounded-[3px] py-2" @click="setTab('queue')">
+        <span class="font-mono text-[13px] text-fg">{{ displayId(selected.encounter_id) }}</span>
+        <span class="rounded-[2px] border border-line px-1 font-mono text-[10px] leading-[14px] text-muted">{{ SPECIALTY_ABBR[selected.specialty] ?? selected.specialty }}</span>
+        <span
+          class="rounded-[2px] px-1 font-mono text-[10px] leading-[14px] font-semibold tracking-[0.04em]"
+          :class="selRouting?.route === 'AUTO' ? 'border border-line-strong text-muted' : 'bg-fg-2 text-canvas'"
+        >{{ selRouting?.route }}</span>
+        <span v-if="position" class="font-mono text-[11px] tabular-nums text-muted">{{ position.i + 1 }}/{{ position.n }}</span>
+      </button>
+      <button
+        type="button"
+        class="flex size-10 items-center justify-center rounded-[3px] text-fg-2 hover:bg-raised hover:text-fg disabled:opacity-30"
+        :disabled="!position || position.i === position.n - 1"
+        aria-label="Next chart"
+        @click="move(1)"
+      >
+        <Icon name="chevron-right" :size="16" />
+      </button>
+    </div>
+
     <main class="flex min-h-0 flex-1">
       <QueueRail
+        :class="paneClass.queue"
         v-model:filter="filter"
         :rows="rows"
         :counts="counts"
         :selected-id="selectedId"
         :threshold="threshold"
-        @select="selectedId = $event"
+        @select="openFromQueue"
         @reset="resetSession"
       />
       <EvidencePane
         v-model:view="view"
+        :class="paneClass.note"
+        :shown="isDesktop || tab === 'note' || (isSplit && tab !== 'queue')"
         :encounter="selected"
         :findings="selFindings"
         :active-key="activeKey"
@@ -379,6 +458,7 @@ onBeforeUnmount(() => {
         @pin="pinnedKey = $event"
       />
       <ClaimPane
+        :class="paneClass.claim"
         :encounter="selected"
         :findings="selFindings"
         :routing="selRouting"
@@ -398,7 +478,35 @@ onBeforeUnmount(() => {
         @revert="revertLive"
         @undo="undo"
         @clear-error="clearError"
+        @show-evidence="showEvidence"
       />
     </main>
+
+    <!-- small screens: pane switcher -->
+    <nav class="pb-safe shrink-0 border-t border-line bg-canvas xl:hidden" aria-label="Panes">
+      <div class="grid grid-cols-3 md:grid-cols-2" role="tablist">
+        <button
+          v-for="t in TABS"
+          :key="t.key"
+          type="button"
+          role="tab"
+          :aria-selected="tabActive(t.key)"
+          class="relative flex h-14 flex-col items-center justify-center gap-1 text-[11px] font-medium transition-colors duration-150"
+          :class="[t.show, tabActive(t.key) ? 'text-fg' : 'text-muted hover:text-fg-2']"
+          @click="setTab(t.key)"
+        >
+          <span v-if="tabActive(t.key)" class="absolute inset-x-6 top-0 h-px bg-fg" aria-hidden="true" />
+          <Icon :name="t.icon" :size="18" />
+          <span class="flex items-center gap-1">
+            {{ t.label }}
+            <span
+              v-if="(t.key === 'claim' || t.key === 'audit') && selFindings.length"
+              class="min-w-4 rounded-full bg-fg-2 px-1 font-mono text-[9.5px] leading-[14px] text-canvas tabular-nums"
+              :aria-label="`${selFindings.length} findings`"
+            >{{ selFindings.length }}</span>
+          </span>
+        </button>
+      </div>
+    </nav>
   </div>
 </template>

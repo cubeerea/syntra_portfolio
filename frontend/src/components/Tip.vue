@@ -15,7 +15,7 @@ const id = useId()
     <span
       :id="id"
       role="tooltip"
-      class="pointer-events-none absolute z-50 rounded-[3px] border border-line-strong bg-raised px-3 py-2.5 text-left text-xs leading-relaxed font-normal normal-case tracking-normal text-fg-2 opacity-0 shadow-[0_8px_24px_rgba(0,0,0,0.6)] transition-opacity duration-150 group-hover/tip:opacity-100 group-focus-within/tip:opacity-100"
+      class="pointer-events-none absolute z-50 max-w-[calc(100vw-2rem)] rounded-[3px] border border-line-strong bg-raised px-3 py-2.5 text-left text-xs leading-relaxed font-normal normal-case tracking-normal text-fg-2 opacity-0 shadow-[0_8px_24px_rgba(0,0,0,0.6)] transition-opacity duration-150 group-hover/tip:opacity-100 group-focus-within/tip:opacity-100"
       :class="[
         width,
         placement === 'top' ? 'bottom-full mb-2' : 'top-full mt-2',
