@@ -9,7 +9,7 @@ import {
   REVIEW, computeMetrics, currentFindings, routeEncounter, filterEncounters, reviewOf,
   toApiEncounter, formatUsd,
 } from './lib/metrics.js'
-import { findingKey } from './lib/ui.js'
+import { findingKey, displayId } from './lib/ui.js'
 
 const meta = benchmark.meta ?? {}
 const encounters = benchmark.encounters ?? []
@@ -161,7 +161,7 @@ function approve() {
   const f = selFindings.value
   const usd = f.reduce((s, x) => s + (Number(x.dollar_impact) || 0), 0)
   review(REVIEW.APPROVED)
-  say(f.length ? `Approved ${enc.encounter_id}: ${f.length} fix${f.length > 1 ? 'es' : ''}, ${formatUsd(usd)}` : `Confirmed ${enc.encounter_id} clean`)
+  say(f.length ? `Approved ${displayId(enc.encounter_id)}: ${f.length} fix${f.length > 1 ? 'es' : ''}, ${formatUsd(usd)}` : `Confirmed ${displayId(enc.encounter_id)} clean`)
 }
 
 function dismiss() {
@@ -172,7 +172,7 @@ function dismiss() {
     return
   }
   review(REVIEW.DISMISSED)
-  say(`Dismissed ${enc.encounter_id} as false positive`)
+  say(`Dismissed ${displayId(enc.encounter_id)} as false positive`)
 }
 
 function undo() {
@@ -184,7 +184,7 @@ function undo() {
   setReview(last.id, last.prev)
   if (!visible.value.some((e) => e.encounter_id === last.id)) filter.value = 'all'
   selectedId.value = last.id
-  say(`Undid review on ${last.id}`)
+  say(`Undid review on ${displayId(last.id)}`)
 }
 
 function resetSession() {
@@ -309,7 +309,7 @@ function revertLive() {
   delete liveById[id]
   if (reviewOf(reviews, id) !== REVIEW.PENDING) setReview(id, REVIEW.PENDING)
   defaultPin()
-  say(`Reverted ${id} to baseline findings`)
+  say(`Reverted ${displayId(id)} to baseline findings`)
 }
 
 // ---------------- hotkeys ----------------
@@ -356,9 +356,7 @@ onBeforeUnmount(() => {
       v-model:threshold="threshold"
       :metrics="metrics"
       :auto-count="autoCount"
-      :hitl-count="encounters.length - autoCount"
       :ticks="ticks"
-      :meta="meta"
       :total="encounters.length"
     />
     <main class="flex min-h-0 flex-1">
@@ -367,7 +365,6 @@ onBeforeUnmount(() => {
         :rows="rows"
         :counts="counts"
         :selected-id="selectedId"
-        :metrics="metrics"
         :threshold="threshold"
         @select="selectedId = $event"
         @reset="resetSession"

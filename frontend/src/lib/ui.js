@@ -12,6 +12,9 @@ export const ENGINE = {
 export const sevOf = (s) => SEVERITY[s] ?? { label: s ?? 'Finding', text: 'text-fg-2', chip: 'text-fg-2 border-line-strong', var: '#a3a3a3' }
 export const engineOf = (e) => ENGINE[e] ?? { label: e ?? 'ENGINE', chip: 'text-fg-2 border-line-strong' }
 
+/** Display id: 'ENC-008-EM_UNDER' -> 'ENC-008'. The suffix is the answer key; never show it. */
+export const displayId = (id) => String(id ?? '').match(/^ENC-\d+/)?.[0] ?? id
+
 /** Stable key for a finding within its encounter's current finding list. */
 export const findingKey = (f, i) => f?.finding_id || `finding-${i}`
 

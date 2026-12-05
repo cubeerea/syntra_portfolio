@@ -4,7 +4,7 @@ import Icon from './Icon.vue'
 import Tip from './Tip.vue'
 import FindingCard from './FindingCard.vue'
 import { findingKey, sevOf } from '../lib/ui.js'
-import { formatUsd, fmtConf, REVIEW } from '../lib/metrics.js'
+import { formatUsd, REVIEW } from '../lib/metrics.js'
 
 const props = defineProps({
   encounter: { type: Object, default: null },
@@ -52,17 +52,16 @@ function lineStyle(code) {
     <div class="flex h-11 shrink-0 items-center gap-3 border-b border-line px-5">
       <h2 class="label">Drafted claim &amp; findings</h2>
       <span
-        v-if="encounter"
+        v-if="encounter && review !== REVIEW.PENDING"
         class="ml-auto flex items-center gap-1 text-2xs"
         :class="{
-          'text-muted': review === REVIEW.PENDING,
           'text-under': review === REVIEW.APPROVED,
           'text-fg-2': review === REVIEW.DISMISSED,
         }"
       >
         <Icon v-if="review === REVIEW.APPROVED" name="check" :size="12" />
         <Icon v-else-if="review === REVIEW.DISMISSED" name="x" :size="12" />
-        {{ review === REVIEW.PENDING ? 'Pending review' : review === REVIEW.APPROVED ? (isClean ? 'Confirmed clean' : 'Approved') : 'Dismissed as false positive' }}
+        {{ review === REVIEW.APPROVED ? (isClean ? 'Confirmed clean' : 'Approved') : 'Dismissed as false positive' }}
       </span>
     </div>
 
@@ -71,21 +70,23 @@ function lineStyle(code) {
     <template v-else>
       <!-- routing verdict -->
       <div class="flex shrink-0 items-center gap-3 border-b border-line px-5 py-2.5" role="status" aria-live="polite">
-        <span
-          class="shrink-0 rounded-[2px] px-1.5 font-mono text-[10.5px] leading-[18px] font-semibold tracking-[0.04em] whitespace-nowrap"
-          :class="routing.route === 'AUTO' ? 'border border-fg/40 text-fg' : 'bg-fg-2 text-canvas'"
-        >{{ routing.route === 'AUTO' ? 'AUTO-SUBMIT READY' : 'HITL REVIEW REQUIRED' }}</span>
-        <span class="min-w-0 font-mono text-[11.5px] leading-4 text-fg-2">{{ routing.reason }}</span>
-        <span class="ml-auto shrink-0 font-mono text-2xs text-muted">gate {{ fmtConf(threshold) }}</span>
+        <Tip width="w-72">
+          <template #default="{ describedby }">
+            <span
+              tabindex="0"
+              :aria-describedby="describedby"
+              class="shrink-0 cursor-default rounded-[2px] px-1.5 font-mono text-[10.5px] leading-[18px] font-semibold tracking-[0.04em] whitespace-nowrap"
+              :class="routing.route === 'AUTO' ? 'border border-fg/40 text-fg' : 'bg-fg-2 text-canvas'"
+            >{{ routing.route === 'AUTO' ? 'AUTO-SUBMIT READY' : 'HITL REVIEW REQUIRED' }}</span>
+          </template>
+          <template #content><span class="font-mono text-[11px]">{{ routing.reason }}</span></template>
+        </Tip>
       </div>
 
       <div class="min-h-0 flex-1 overflow-y-auto">
         <!-- claim lines -->
         <div class="px-5 pt-4">
-          <div class="mb-2 flex items-baseline justify-between">
-            <h3 class="label">Billed claim lines</h3>
-            <span class="font-mono text-2xs text-muted">{{ lines.length }} line{{ lines.length === 1 ? '' : 's' }}</span>
-          </div>
+          <h3 class="label mb-2">Billed claim lines</h3>
           <table class="w-full border-collapse font-mono text-[12px] tabular-nums">
             <thead>
               <tr class="border-b border-line text-left text-[10px] tracking-[0.06em] text-muted uppercase">
@@ -105,14 +106,7 @@ function lineStyle(code) {
                 :style="lineStyle(l.code)"
               >
                 <td class="py-2 pr-3 pl-0">
-                  <span class="flex items-center gap-1.5">
-                    <span
-                      class="size-[6px] shrink-0 rounded-full"
-                      :style="{ background: affectedBy[l.code] ? sevOf(affectedBy[l.code][0].severity).var : 'transparent' }"
-                      aria-hidden="true"
-                    />
-                    <span class="text-fg">{{ l.code }}</span>
-                  </span>
+                  <span class="text-fg">{{ l.code }}</span>
                 </td>
                 <td class="max-w-0 py-2 pr-3 font-sans text-[12px] text-fg-2">
                   <span class="block truncate" :title="l.description">{{ l.description }}</span>
@@ -124,7 +118,7 @@ function lineStyle(code) {
             </tbody>
             <tfoot>
               <tr class="text-2xs text-muted">
-                <td colspan="4" class="pt-1.5 font-sans">Total billed (units × rate)</td>
+                <td colspan="4" class="pt-1.5 font-sans">Total</td>
                 <td class="pt-1.5 text-right text-fg-2">{{ formatUsd(totalBilled) }}</td>
               </tr>
             </tfoot>
@@ -178,8 +172,7 @@ function lineStyle(code) {
             </button>
           </div>
           <div v-if="isClean" class="rounded-[4px] border border-dashed border-line px-4 py-5 text-[13px] leading-relaxed text-muted">
-            No findings. Every rule passed{{ live && live.llm_status !== 'ok' ? '' : ' and the semantic auditor raised nothing' }}.
-            Press <span class="kbd">A</span> to confirm this chart clean.
+            No findings.
           </div>
           <ul v-else class="flex flex-col gap-2">
             <li v-for="x in keyed" :key="x.key">
@@ -242,15 +235,13 @@ function lineStyle(code) {
             <Icon name="undo" :size="12" /><span class="hidden min-[1400px]:inline">Undo</span> <span class="kbd" aria-hidden="true">U</span>
           </button>
         </div>
-        <div class="mt-2.5 flex min-h-5 items-center gap-3 text-[11px] text-muted">
-          <span class="flex items-center gap-1"><span class="kbd">J</span><span class="kbd">K</span> / <span class="kbd">↓</span><span class="kbd">↑</span> navigate</span>
-          <span class="flex items-center gap-1"><span class="kbd">1</span><span class="kbd">2</span> view</span>
+        <div v-if="flash || live" class="mt-2.5 flex min-h-5 items-center text-[11px] text-muted">
           <span class="ml-auto truncate" role="status" aria-live="polite">
             <span v-if="flash" class="text-fg-2">{{ flash }}</span>
             <Tip v-else-if="live" placement="top" align="end" width="w-64">
               <template #default="{ describedby }">
                 <button type="button" :aria-describedby="describedby" class="flex items-center gap-1.5 rounded-[2px] border border-line-strong px-1.5 font-mono text-[11px] leading-[18px] text-fg">
-                  <span class="size-[5px] rounded-full bg-under" aria-hidden="true" />{{ live.client_ms }}ms via {{ via }}
+                  {{ live.client_ms }}ms via {{ via }}
                 </button>
               </template>
               <template #content>
@@ -267,7 +258,6 @@ function lineStyle(code) {
                 </span>
               </template>
             </Tip>
-            <span v-else class="text-faint">baseline {{ encounter.baseline_audit?.latency_ms ?? 0 }}ms · precomputed</span>
           </span>
         </div>
       </div>

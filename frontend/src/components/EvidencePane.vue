@@ -2,7 +2,7 @@
 import { computed, ref, watch, nextTick } from 'vue'
 import Icon from './Icon.vue'
 import { findQuoteRange, segmentText, parseSoapSections, tokenizeRaw } from '../lib/text.js'
-import { findingKey, sevOf } from '../lib/ui.js'
+import { findingKey, sevOf, displayId } from '../lib/ui.js'
 
 const props = defineProps({
   encounter: { type: Object, default: null },
@@ -101,7 +101,7 @@ const VIEWS = [
     </div>
 
     <div v-if="encounter" class="flex shrink-0 items-center gap-x-4 border-b border-line bg-surface/60 px-5 py-2 text-2xs whitespace-nowrap text-muted">
-      <span class="font-mono text-fg-2">{{ encounter.encounter_id }}</span>
+      <span class="font-mono text-fg-2">{{ displayId(encounter.encounter_id) }}</span>
       <span>{{ encounter.specialty }}</span>
       <span class="font-mono">{{ encounter.patient_meta?.age }}{{ encounter.patient_meta?.sex }}</span>
       <span class="min-w-0 truncate" :title="encounter.patient_meta?.payer">{{ encounter.patient_meta?.payer }}</span>

@@ -1,7 +1,7 @@
 <script setup>
 import { ref, watch, nextTick, onBeforeUnmount } from 'vue'
 import Icon from './Icon.vue'
-import { sevOf, SPECIALTY_ABBR } from '../lib/ui.js'
+import { SPECIALTY_ABBR, displayId } from '../lib/ui.js'
 import { REVIEW } from '../lib/metrics.js'
 
 const props = defineProps({
@@ -9,7 +9,6 @@ const props = defineProps({
   filter: { type: String, required: true },
   counts: { type: Object, required: true },
   selectedId: { type: String, default: null },
-  metrics: { type: Object, required: true },
   threshold: { type: Number, required: true },
 })
 const emit = defineEmits(['select', 'update:filter', 'reset'])
@@ -104,7 +103,7 @@ function onRowKey(e) {
                 row.enc.encounter_id === selectedId ? 'text-fg' : 'text-fg-2',
                 row.review === 'dismissed' ? 'line-through decoration-faint' : '',
               ]"
-            >{{ row.enc.encounter_id }}</span>
+            >{{ displayId(row.enc.encounter_id) }}</span>
             <span
               class="shrink-0 rounded-[2px] px-1 py-px font-mono text-[10px] leading-[14px] font-semibold tracking-[0.04em]"
               :class="row.route === 'AUTO' ? 'border border-line-strong text-muted' : 'bg-fg-2 text-canvas'"
@@ -115,21 +114,12 @@ function onRowKey(e) {
             <span class="rounded-[2px] border border-line px-1 font-mono text-[10px] leading-[14px] text-muted" :title="row.enc.specialty">
               {{ SPECIALTY_ABBR[row.enc.specialty] ?? row.enc.specialty }}
             </span>
-            <span class="flex items-center gap-[3px]" :aria-label="`${row.severities.length} findings`">
-              <span
-                v-for="(s, i) in row.severities"
-                :key="i"
-                class="size-[6px] rounded-full"
-                :style="{ background: sevOf(s).var }"
-                :title="sevOf(s).label"
-              />
-              <span v-if="!row.severities.length" class="text-faint">no findings</span>
-            </span>
+            <span v-if="row.severities.length" class="text-muted">{{ row.severities.length }} finding{{ row.severities.length === 1 ? '' : 's' }}</span>
             <span v-if="row.live" class="font-mono text-[10px] text-fg-2">LIVE</span>
             <span
+              v-if="row.review !== 'pending'"
               class="ml-auto flex items-center gap-1"
               :class="{
-                'text-faint': row.review === 'pending',
                 'text-under': row.review === 'approved',
                 'text-muted': row.review === 'dismissed',
               }"
@@ -150,21 +140,11 @@ function onRowKey(e) {
       </li>
     </ul>
 
-    <!-- confusion matrix + session -->
+    <!-- session -->
     <div class="border-t border-line px-4 py-3">
-      <div class="mb-2 flex items-center justify-between">
-        <span class="label">Confusion</span>
-        <span class="text-[10px] text-faint">encounter-level</span>
-      </div>
-      <dl class="grid grid-cols-4 gap-px overflow-hidden rounded-[3px] border border-line bg-line font-mono text-[11px] tabular-nums">
-        <div v-for="c in [['TP', metrics.tp], ['FP', metrics.fp], ['FN', metrics.fn], ['TN', metrics.tn]]" :key="c[0]" class="flex flex-col items-center bg-canvas py-1.5">
-          <dt class="text-[10px] text-muted">{{ c[0] }}</dt>
-          <dd class="text-fg">{{ c[1] }}</dd>
-        </div>
-      </dl>
       <button
         type="button"
-        class="mt-3 flex w-full items-center justify-center gap-1.5 rounded-[3px] border px-2 py-1.5 text-xs transition-colors duration-150"
+        class="flex w-full items-center justify-center gap-1.5 rounded-[3px] border px-2 py-1.5 text-xs transition-colors duration-150"
         :class="confirming ? 'border-compliance/60 text-compliance hover:bg-compliance/10' : 'border-line text-muted hover:border-line-strong hover:text-fg'"
         @click="onReset"
       >
